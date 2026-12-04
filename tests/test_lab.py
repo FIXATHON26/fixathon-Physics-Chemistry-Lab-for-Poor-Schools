@@ -147,7 +147,7 @@ def test_reagents_mix_and_react():
     assert at(1.9)["reads"][0]["value"] == "A"
     assert at(5)["reads"][0]["value"] == "A + B"
     assert min(at(5)["beaker"]) > 200                   # turned white, the reaction colour
-    assert at(7)["reads"][0]["value"] == "（空）"        # a shake poured it out
+    assert at(7)["reads"][0]["value"] == "(empty)"        # a shake poured it out
 
 
 def test_titration_endpoint():
@@ -155,7 +155,7 @@ def test_titration_endpoint():
     r = run(one("titration"), 10, knob)
     ph = lambda t: next(x["value"] for x in next(f for f in r["frames"] if f["t"] >= t)["reads"] if x["label"] == "pH")
     assert ph(1) < 2 and ph(9) > 11                     # 4 mL in, then 36 mL in, of 25 mL to the endpoint
-    assert any("终点" in m for m in r["msgs"])
+    assert any("Endpoint" in m for m in r["msgs"])
 
 
 def test_gates():
@@ -314,7 +314,7 @@ def test_page_script_starts_and_runs_every_preset():
                "fire('kup', 'click'); fire('kup', 'click'); fire('doShake', 'click'); frames(20);"
                "fire('doFall', 'click'); frames(60);")
         banner = c.eval("els.banner.textContent")
-        assert "出错" not in banner, (p["id"], banner)
+        assert "Effect error" not in banner, (p["id"], banner)
         assert c.eval("els.planBody.children.length") > 3, p["id"]
 
 
@@ -324,7 +324,7 @@ def test_page_drives_a_board_in_the_firmware_s_own_words():
     c, pump, load = _page()
     c.eval("fire('connect', 'click')")
     pump()
-    assert c.eval("els.boardState.textContent") == "主板已连接"
+    assert c.eval("els.boardState.textContent") == "Board connected"
 
     def step(tone_a=30, pole=0, dist=300, presses=(0, 0, 0)):
         value = [dist, 0, 0, 1, 0, 0, 0, 7, 0, *presses, 150, tone_a, 30, pole]
@@ -355,7 +355,7 @@ def test_page_drives_a_board_in_the_firmware_s_own_words():
     for i in range(60):
         step(tone_a=30 + i * 40, pole=2)              # the other board comes closer
     near = [int(t[1:]) for t in sent() if t.startswith("m")]
-    assert near and max(abs(m) for m in near) > 200 and min(near) < 0 < max(near)    # strong, and reversing
+    assert near and max(near) > 200 and min(near) >= 0 and near == sorted(near)      # spins faster and faster, one way
 
     # One board and a flame test: pixels, button lights, crackle; the pole is switched off.
     c.eval("SENT = []")
@@ -367,7 +367,7 @@ def test_page_drives_a_board_in_the_firmware_s_own_words():
     last = [t for t in flame if t.startswith("p")][-1][1:]
     rgb = [[int(last[i + j:i + j + 2], 16) for j in (0, 2, 4)] for i in range(0, 54, 6)]
     assert all(r > g > b for r, g, b in rgb)          # sodium: yellow-orange in every pixel
-    assert "放入火焰" in c.eval("els.banner.textContent")
+    assert "Into the flame" in c.eval("els.banner.textContent")
     assert c.eval("els.notice.textContent") == ""
 
 

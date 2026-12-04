@@ -51,10 +51,10 @@
   var enc = new TextEncoder();
 
   function setBoardUi() {
-    $('boardState').textContent = board.connected ? '主板已连接' : '模拟模式';
+    $('boardState').textContent = board.connected ? 'Board connected' : 'Simulator';
     $('boardState').className = 'pill' + (board.connected ? ' on' : '');
-    $('connect').textContent = board.connected ? '断开主板' : '连接主板';
-    $('sensorMode').textContent = board.connected ? '（来自主板）' : '（模拟：拖动滑块）';
+    $('connect').textContent = board.connected ? 'Disconnect board' : 'Connect board';
+    $('sensorMode').textContent = board.connected ? '(from the board)' : '(simulated: drag the sliders)';
     ['sDist', 'sRoll', 'sPitch', 'sSpin', 'sMic', 'sBeacon'].forEach(function (id) {
       $(id).parentNode.classList.toggle('live', board.connected);
     });
@@ -63,7 +63,7 @@
   async function connect() {
     if (board.connected) { await disconnect(); return; }
     if (!navigator.serial) {
-      notice('这个浏览器不支持 Web Serial。请用电脑版 Chrome 或 Edge 打开 http://localhost:8000 。');
+      notice('This browser has no Web Serial. Open http://localhost:8000 in Chrome or Edge on a computer.');
       return;
     }
     try {
@@ -77,11 +77,11 @@
       readLoop(port);
       setTimeout(function () {
         if (board.connected && !board.last) {
-          notice('主板没有发来数据。请先把 lab/firmware 烧录到主板（atech upload lab/firmware），并关闭其他占用串口的程序。');
+          notice('The board is sending nothing. Flash the firmware first (atech upload firmware) and close any other program using the serial port.');
         }
       }, 3000);
     } catch (e) {
-      if (e && e.name !== 'NotFoundError') notice('连接主板失败：' + (e.message || e));
+      if (e && e.name !== 'NotFoundError') notice('Could not connect to the board: ' + (e.message || e));
     }
   }
 
@@ -109,7 +109,7 @@
       }
     } catch (e) { /* unplugged mid-read */ }
     try { reader.releaseLock(); } catch (e) { /* ignore */ }
-    if (board.connected) { await disconnect(); notice('主板断开了。'); }
+    if (board.connected) { await disconnect(); notice('The board was disconnected.'); }
   }
 
   function onLine(line) {
@@ -122,7 +122,7 @@
       board.busy = false;
       if (p.ok === false && !board.warned) {
         board.warned = true;
-        notice('主板不认识实验台的指令（' + (p.error || '') + '）。请先烧录 lab/firmware 里的固件。');
+        notice('The board does not know the lab commands (' + (p.error || '') + '). Flash the firmware first: atech upload firmware.');
       }
     } else if (m.type === 'event' && p.key === 's' && Array.isArray(p.value) && p.value.length >= 16) {
       var v = p.value, first = !board.last;
@@ -150,7 +150,7 @@
 
     var m = 0;
     if (Math.abs(O.spin) > 0.02) m = Math.round(O.spin * 255);
-    else if (O.vib > 0.03) m = (Math.floor(now * 16) % 2 ? 1 : -1) * Math.round(120 + 135 * O.vib);   // reversing = buzz
+    else if (O.vib > 0.03) m = Math.round(90 + 165 * O.vib);   // an off-centre weight on the shaft turns spin into buzz
     if (m !== s.m) { tok.push('m' + m); s.m = m; }
 
     // A plan that senses another board makes this one pole B: it hums 3750 Hz and listens
@@ -239,7 +239,7 @@
       audio.stream = stream; micOn = true;
     } catch (e) {
       $('useMic').checked = false;
-      notice('用不了电脑麦克风（' + (e.name || e) + '）。可以改用“声音”滑块。');
+      notice('Cannot use the laptop microphone (' + (e.name || e) + '). Use the Sound slider instead.');
     }
   }
   function micStop() {
@@ -293,16 +293,16 @@
     }
     var j = O.vib > 0.03 ? O.vib * 7 : 0;
     $('grid').style.transform = j ? 'translate(' + ((Math.random() * 2 - 1) * j).toFixed(1) + 'px,' + ((Math.random() * 2 - 1) * j).toFixed(1) + 'px)' : '';
-    $('banner').textContent = O.msg || (O.errors.length ? '效果出错：' + O.errors[0] : '');
+    $('banner').textContent = O.msg || (O.errors.length ? 'Effect error: ' + O.errors[0] : '');
 
     $('beakerWrap').hidden = !O.beaker;
     if (O.beaker) $('beaker').style.backgroundColor = 'rgb(' + O.beaker.map(Math.round).join(',') + ')';
 
     var spinning = Math.abs(O.spin) > 0.02, mv = spinning ? Math.abs(O.spin) : O.vib;
     $('motorBar').style.width = Math.round(mv * 100) + '%';
-    $('motorTxt').textContent = mv < 0.03 ? '停' : (spinning ? '转动 ' : '震动 ') + Math.round(mv * 100) + '%';
+    $('motorTxt').textContent = mv < 0.03 ? 'off' : (spinning ? 'spin ' : 'buzz ') + Math.round(mv * 100) + '%';
     $('toneBar').style.width = Math.round((O.tone ? O.tone.vol : O.noise) * 100) + '%';
-    $('toneTxt').textContent = O.tone ? Math.round(O.tone.f) + ' Hz' : O.noise > 0.05 ? '噪声' : '静音';
+    $('toneTxt').textContent = O.tone ? Math.round(O.tone.f) + ' Hz' : O.noise > 0.05 ? 'noise' : 'silent';
 
     for (i = 0; i < 2; i++) {
       var b = $('b' + (i + 1));
@@ -325,7 +325,7 @@
     }
     O.reads.forEach(function (r, k) { readNodes[k][0].textContent = fmt(r); readNodes[k][1].textContent = r.unit; });
 
-    $('oDist').textContent = I.dist == null ? '无目标' : Math.round(I.dist) + ' mm';
+    $('oDist').textContent = I.dist == null ? 'no target' : Math.round(I.dist) + ' mm';
     $('oRoll').textContent = I.roll.toFixed(0) + '°';
     $('oPitch').textContent = I.pitch.toFixed(0) + '°';
     $('oSpin').textContent = I.gyro.toFixed(0) + ' °/s';
@@ -366,7 +366,7 @@
         if (i) g.lineTo(x, y); else g.moveTo(x, y);
       }
       g.stroke();
-      legend.push([color, name + '：' + pts[pts.length - 1][1].toFixed(2) + '（' + lo.toFixed(2) + ' ~ ' + hi.toFixed(2) + '）']);
+      legend.push([color, name + ': ' + pts[pts.length - 1][1].toFixed(2) + ' (' + lo.toFixed(2) + ' to ' + hi.toFixed(2) + ')']);
     });
     var lg = $('legend'), keyNow = legend.map(function (l) { return l[1]; }).join('|');
     if (lg.dataset.key !== keyNow) {
@@ -375,15 +375,15 @@
         var s = el('span'), sw = el('i'); sw.style.background = l[0];
         s.appendChild(sw); s.appendChild(document.createTextNode(l[1])); lg.appendChild(s);
       });
-      if (!legend.length) lg.textContent = '这个实验没有图像';
+      if (!legend.length) lg.textContent = 'This experiment has no chart';
     }
   }
 
   // ---------------------------------------------------------------- plan
-  var CONTROL = { button1: '按钮 1', button2: '按钮 2', button3: '按下旋钮', knob: '转动旋钮',
-                  distance: '距离', beacon: '另一块主板', tilt: '倾斜', shake: '晃动', mic: '声音' };
-  var SUBJECT = { physics: '物理', chemistry: '化学', both: '物理 + 化学' };
-  var SOURCE = { claude: 'Claude 规划', offline: '内置实验（未连接 Claude）', preset: '内置实验' };
+  var CONTROL = { button1: 'Button 1', button2: 'Button 2', button3: 'Knob press', knob: 'Knob turn',
+                  distance: 'Distance', beacon: 'The other board', tilt: 'Tilt', shake: 'Shake', mic: 'Sound' };
+  var SUBJECT = { physics: 'Physics', chemistry: 'Chemistry', both: 'Physics + chemistry' };
+  var SOURCE = { claude: 'Planned by Claude', offline: 'Built-in (Claude not connected)', preset: 'Built-in' };
 
   function list(parent, title, items, ordered) {
     if (!items || !items.length) return;
@@ -411,11 +411,11 @@
     box.appendChild(tags);
     if (p.summary) box.appendChild(el('p', null, p.summary));
     if (p.honesty) box.appendChild(el('p', 'honesty', p.honesty));
-    list(box, '摆放', p.setup, true);
+    list(box, 'Set-up', p.setup, true);
 
     var roles = (p.controls || []).slice();
     if (roles.length || (p.reagents || []).length) {
-      box.appendChild(el('h3', null, '操作'));
+      box.appendChild(el('h3', null, 'Controls'));
       var dl = el('dl', 'controls');
       (p.reagents || []).forEach(function (r) {
         var dd = el('dd'), sw = el('i', 'swatch');
@@ -430,16 +430,16 @@
       });
       box.appendChild(dl);
     }
-    list(box, '课堂步骤', p.steps, true);
-    if (p.explanation) { box.appendChild(el('h3', null, '原理')); box.appendChild(el('p', null, p.explanation)); }
-    list(box, '讨论', p.questions, false);
+    list(box, 'In class', p.steps, true);
+    if (p.explanation) { box.appendChild(el('h3', null, 'The science')); box.appendChild(el('p', null, p.explanation)); }
+    list(box, 'Discuss', p.questions, false);
 
     var det = el('details');
-    det.appendChild(el('summary', null, '技术细节：用到的效果'));
+    det.appendChild(el('summary', null, 'Technical: effects in use'));
     (p.effects || []).forEach(function (e) {
       var line = el('p');
       line.appendChild(el('b', null, e.effect));
-      line.appendChild(document.createTextNode(e.gate && e.gate !== 'always' ? '（' + e.gate + '）' : ''));
+      line.appendChild(document.createTextNode(e.gate && e.gate !== 'always' ? ' (' + e.gate + ')' : ''));
       if (e.why) line.appendChild(document.createTextNode(' ' + e.why));
       line.appendChild(el('br'));
       line.appendChild(el('code', null, JSON.stringify(e.params || {})));
@@ -453,7 +453,7 @@
       (p.reagents || []).forEach(function (r) { if (r.button === i) text = r.name; });
       if (!text) roles.forEach(function (c) { if (c.control === 'button' + i) text = c.role; });
       if (!text && i === 3) roles.forEach(function (c) { if (c.control === 'knob') text = c.role; });
-      $('l' + i).textContent = text || (i === 3 ? '旋钮（按下 = 按钮 3）' : '');
+      $('l' + i).textContent = text || (i === 3 ? 'Knob (press = button 3)' : '');
     }
   }
 
@@ -475,7 +475,7 @@
   function setBusy(on) {
     busy = on;
     $('go').disabled = on;
-    $('go').textContent = on ? 'Claude 正在规划…' : '生成实验';
+    $('go').textContent = on ? 'Claude is planning…' : 'Plan it';
     if (on) $('banner').textContent = '';
   }
 
@@ -492,7 +492,7 @@
       if (data.error || data.notice) notice(data.error || data.notice);
       if (data.plan) loadPlan(data.plan, data.source);
     } catch (e) {
-      notice('请求失败：' + (e.message || e) + '。服务还在运行吗？');
+      notice('Request failed: ' + (e.message || e) + '. Is the server still running?');
     } finally { setBusy(false); }
   }
 
@@ -500,8 +500,8 @@
     audioInit(); notice('');
     try {
       var data = await (await fetch('/api/preset/' + encodeURIComponent(id))).json();
-      if (data.plan) loadPlan(data.plan, data.source); else notice(data.error || '加载失败');
-    } catch (e) { notice('加载失败：' + (e.message || e)); }
+      if (data.plan) loadPlan(data.plan, data.source); else notice(data.error || 'Could not load it');
+    } catch (e) { notice('Could not load it: ' + (e.message || e)); }
   }
 
   // --------------------------------------------------------------- voice
@@ -510,12 +510,12 @@
   function setListening(on) {
     listening = on;
     $('mic').setAttribute('aria-pressed', on ? 'true' : 'false');
-    $('micLabel').textContent = on ? '正在听… 说完后再按一下' : '按一下，说出实验';
+    $('micLabel').textContent = on ? 'Listening… press again when done' : 'Press and say your experiment';
   }
 
   function toggleListen() {
     audioInit();
-    if (!SR) { notice('这个浏览器不支持语音识别。请用 Chrome 或 Edge，或直接在下面打字。'); return; }
+    if (!SR) { notice('This browser has no speech recognition. Use Chrome or Edge, or type below.'); return; }
     if (listening) { rec.stop(); return; }
     if (window.speechSynthesis) window.speechSynthesis.cancel();
     rec = new SR();
@@ -527,12 +527,12 @@
       heard = s; $('text').value = s;
     };
     rec.onerror = function (ev) {
-      if (ev.error === 'not-allowed' || ev.error === 'service-not-allowed') notice('没有麦克风权限：请在浏览器地址栏里允许使用麦克风。');
-      else if (ev.error === 'network') notice('语音识别需要联网（浏览器把录音发给它自己的识别服务）。可以直接打字。');
-      else if (ev.error !== 'no-speech' && ev.error !== 'aborted') notice('语音识别出错：' + ev.error);
+      if (ev.error === 'not-allowed' || ev.error === 'service-not-allowed') notice('No microphone permission: allow the microphone in the address bar.');
+      else if (ev.error === 'network') notice('Speech recognition needs the internet (the browser sends the audio to its own service). You can type instead.');
+      else if (ev.error !== 'no-speech' && ev.error !== 'aborted') notice('Speech recognition error: ' + ev.error);
     };
     rec.onend = function () { setListening(false); if (heard.trim()) submit(); };
-    try { rec.start(); setListening(true); } catch (e) { notice('无法开始语音识别：' + (e.message || e)); }
+    try { rec.start(); setListening(true); } catch (e) { notice('Could not start speech recognition: ' + (e.message || e)); }
   }
 
   // ---------------------------------------------------------------- loop
@@ -568,7 +568,7 @@
       if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); submit(); }
     });
     if (navigator.serial) navigator.serial.addEventListener('disconnect', function (e) {
-      if (board.port && e.target === board.port) { disconnect(); notice('主板断开了。'); }
+      if (board.port && e.target === board.port) { disconnect(); notice('The board was disconnected.'); }
     });
 
     var KEYS = { '1': 0, '2': 1, '3': 2, ' ': 2 };
@@ -581,7 +581,7 @@
     });
     document.addEventListener('keyup', function (e) { if (e.key in KEYS) release(KEYS[e.key]); });
 
-    if (!SR) $('micLabel').textContent = '此浏览器不支持语音，请打字';
+    if (!SR) $('micLabel').textContent = 'No voice in this browser: type instead';
     setBoardUi();
 
     var catalog = { effects: [] };
@@ -594,7 +594,7 @@
         b.addEventListener('click', function () { loadPreset(p.id); });
         $('chips').appendChild(b);
       });
-    } catch (e) { notice('读不到效果目录：服务还在运行吗？'); }
+    } catch (e) { notice('Could not read the effect catalogue. Is the server running?'); }
     eng = window.LabEngine.create(catalog);
     setInterval(frame, 33);
   }

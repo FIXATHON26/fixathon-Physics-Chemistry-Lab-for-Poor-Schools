@@ -112,8 +112,8 @@ code:
         if (other > lab_peak) lab_peak = other;
         float k = constrain((other - lab_floor) / (lab_peak - lab_floor + 1.0f), 0.0f, 1.0f);
         float f = k * k;                              // loudness goes as 1/r, force as 1/r²
-        int amp = f > 0.04f ? (int)(120 + 135 * f) : 0;
-        mot.setSpeed((millis() / 60) % 2 ? amp : -amp);   // reversing fast = buzz
+        // The motor carries an off-centre weight: the faster it spins, the harder the buzz.
+        mot.setSpeed(f > 0.04f ? (int)(90 + 165 * f) : 0);
         int v = (int)(20 + 235 * f);
         if (lab_mode == 1) led.setAll(v, 0, 0); else led.setAll(0, 0, v);
         led.show();

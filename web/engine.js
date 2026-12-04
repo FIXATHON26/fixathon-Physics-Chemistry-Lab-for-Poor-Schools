@@ -226,12 +226,12 @@
     if (F.lab.flame && F.t < F.lab.flame.until) { c1 = F.lab.flame.c; c2 = mix(c1, WHITE, 0.35); }
     var k = p.intensity_source === 'fixed' ? 1 : clamp(0.15 + 0.85 * norm(F, p.intensity_source), 0, 1);
     if (p.blow_out) {
-      if (!st.out && I.mic > 0.6) { st.out = true; st.outAt = F.t; F.say('火焰被吹灭了', 3); }
+      if (!st.out && I.mic > 0.6) { st.out = true; st.outAt = F.t; F.say('The flame was blown out', 3); }
       else if (st.out && (I.press[1] || I.press[2] || I.press[3])) st.out = false;
     }
     if (st.out) {
       O.fill([60, 60, 60], clamp(1 - (F.t - st.outAt) / 3, 0, 1) * Math.random());
-      O.read('火焰', '熄灭');
+      O.read('Flame', 'out');
       return;
     }
     flicker(F, 0.07);
@@ -240,8 +240,8 @@
       O.add(i, mix(c1, c2, st.fw[i]), k * base * (0.45 + 0.55 * st.fl[i]));
     }
     if (p.crackle) { O.hiss(0.07 * k); if (Math.random() < 3 * F.dt) O.clicks++; }
-    O.read('火焰强度', k * 100, '%', 0);
-    if (pair) O.read('元素', p.element);
+    O.read('Flame size', k * 100, '%', 0);
+    if (pair) O.read('Element', p.element);
   };
 
   impl.reagents = function (F) {
@@ -250,13 +250,13 @@
     if (!st.init) { st.init = true; st.col = base; st.match = -1; st.fx = null; }
     if (lab.resetReq || (p.reset_by === 'shake' && lab.added.length && I.adev > 0.8)) {
       lab.added = []; lab.resetReq = false; st.match = -1; st.fx = null;
-      F.say('烧杯已倒空', 2);
+      F.say('Beaker emptied', 2);
     }
     rs.forEach(function (r) {
       if (!I.press[r.button]) return;
       if (lab.added.indexOf(r.button) < 0) {
         lab.added.push(r.button);
-        F.say('加入：' + r.name, 2.5);
+        F.say('Added: ' + r.name, 2.5);
         O.beep(660, 60);
       }
     });
@@ -288,7 +288,7 @@
       O.btn[r.button - 1] = scale(hex(r.color), lab.added.indexOf(r.button) >= 0 ? 1 : 0.3);
     });
     var names = rs.filter(function (r) { return lab.added.indexOf(r.button) >= 0; }).map(function (r) { return r.name; });
-    O.read('已加入', names.length ? names.join(' + ') : '（空）');
+    O.read('In the beaker', names.length ? names.join(' + ') : '(empty)');
   };
 
   impl.ph_indicator = function (F) {
@@ -305,7 +305,7 @@
     var c = indicatorColor(p.indicator, st.ph);
     O.fill(c, 1); O.beaker = c;
     O.read('pH', st.ph, '', 1);
-    O.read('性质', st.ph < 6.5 ? '酸性' : st.ph > 7.5 ? '碱性' : '中性');
+    O.read('Solution is', st.ph < 6.5 ? 'acidic' : st.ph > 7.5 ? 'basic' : 'neutral');
     O.plot('pH', st.ph);
   };
 
@@ -327,11 +327,11 @@
     O.fill(c, 1); O.beaker = c;
     if (!st.done && v >= veq) {
       st.done = true; O.beep(880, 150); O.beep(1320, 200);
-      F.say('到达滴定终点：加入 ' + v.toFixed(1) + ' mL', 6);
+      F.say('Endpoint reached at ' + v.toFixed(1) + ' mL', 6);
     }
-    O.read('已滴加', v, 'mL', 2);
+    O.read('Titrant added', v, 'mL', 2);
     O.read('pH', ph, '', 2);
-    O.read('理论终点', veq, 'mL', 1);
+    O.read('Expected endpoint', veq, 'mL', 1);
     O.plot('pH', ph);
   };
 
@@ -344,16 +344,16 @@
     var k = clamp(Math.abs(T - p.start_c) / Math.max(1, Math.abs(p.delta_c)), 0, 1);
     O.fill(p.delta_c >= 0 ? mix([40, 60, 120], [255, 40, 0], k) : mix([120, 60, 40], [0, 120, 255], k), 0.35 + 0.65 * k);
     if (p.delta_c > 0) O.buzz(0.12 * k);
-    O.read('模拟温度', T, '°C', 1);
-    O.read('类型', p.delta_c >= 0 ? '放热' : '吸热');
-    O.plot('温度 °C', T);
+    O.read('Temperature (simulated)', T, '°C', 1);
+    O.read('Reaction', p.delta_c >= 0 ? 'exothermic' : 'endothermic');
+    O.plot('Temperature °C', T);
   };
 
   impl.reaction_rate = function (F) {
     var p = F.p, st = F.st, I = F.I, O = F.O;
     if (p.catalyst_button >= 1 && I.press[p.catalyst_button]) {
       st.cat = !st.cat;
-      F.say(st.cat ? '已加入催化剂' : '取出催化剂', 2.5);
+      F.say(st.cat ? 'Catalyst added' : 'Catalyst removed', 2.5);
     }
     var T = tempFrom(F, p.temp_source, p.base_temp_c, 5);
     var rate = clamp(p.base_rate * Math.pow(2, (T - 25) / 10) * (st.cat ? p.catalyst_factor : 1), 0, 400);
@@ -361,10 +361,10 @@
     var n = sparkle(F, Math.min(rate, 80), WHITE);
     if (n > 0) O.clicks += Math.min(n, 3);
     if (p.catalyst_button >= 1) O.btn[p.catalyst_button - 1] = st.cat ? [255, 200, 0] : [60, 50, 0];
-    O.read('温度', T, '°C', 0);
-    O.read('反应速率', rate, '个气泡/秒', 1);
-    O.read('催化剂', st.cat ? '有' : '无');
-    O.plot('速率', rate);
+    O.read('Temperature', T, '°C', 0);
+    O.read('Reaction rate', rate, 'bubbles/s', 1);
+    O.read('Catalyst', st.cat ? 'yes' : 'none');
+    O.plot('Rate', rate);
   };
 
   impl.explosion = function (F) {
@@ -392,11 +392,11 @@
     var p = F.p, O = F.O, a = hex(p.color_from), b = hex(p.color_to), k = 0;
     if (F.g.on) k = p.mode === 'sudden' ? (F.g.since >= p.delay_s ? 1 : 0) : clamp(F.g.since / p.seconds, 0, 1);
     if (p.mode === 'sudden' && F.g.on && F.g.since >= p.delay_s && F.g.since - F.dt < p.delay_s) {
-      O.beep(990, 120); F.say('颜色突变！', 3);
+      O.beep(990, 120); F.say('Sudden colour change!', 3);
     }
     var c = mix(a, b, k);
     O.fill(c, 1); O.beaker = c;
-    if (F.g.on) O.read('反应时间', F.g.since, 's', 1);
+    if (F.g.on) O.read('Reaction time', F.g.since, 's', 1);
   };
 
   impl.equilibrium = function (F) {
@@ -404,8 +404,8 @@
     var k = clamp((T - p.t_low) / ((p.t_high - p.t_low) || 1), 0, 1);
     var c = mix(hex(p.color_cold), hex(p.color_hot), k);
     O.fill(c, 1); O.beaker = c;
-    O.read('温度', T, '°C', 0);
-    O.read('平衡位置', k * 100, '% 向吸热方向', 0);
+    O.read('Temperature', T, '°C', 0);
+    O.read('Equilibrium position', k * 100, '% toward the endothermic side', 0);
   };
 
   impl.state_of_matter = function (F) {
@@ -427,12 +427,12 @@
     }
     if (st.phase != null && st.phase !== phase) {
       O.beep(phase > st.phase ? 880 : 440, 120);
-      F.say(['凝固 / 凝华', phase > st.phase ? '熔化' : '液化', '沸腾 / 汽化'][phase], 3);
+      F.say(['Freezing', phase > st.phase ? 'Melting' : 'Condensing', 'Boiling'][phase], 3);
     }
     st.phase = phase;
-    O.read('温度', T, '°C', 0);
-    O.read('物态', ['固态', '液态', '气态'][phase]);
-    O.plot('温度 °C', T);
+    O.read('Temperature', T, '°C', 0);
+    O.read('State', ['solid', 'liquid', 'gas'][phase]);
+    O.plot('Temperature °C', T);
   };
 
   impl.diffusion = function (F) {
@@ -444,8 +444,8 @@
       var d = (Math.floor(i / 3) + (i % 3)) / 4;       // 0 at the corner, 1 at the far one
       O.add(i, c, clamp((st.x * 1.6 - d) * 2.5, 0, 1) * (0.85 + 0.15 * Math.random()));
     }
-    O.read('扩散进度', clamp(st.x, 0, 1) * 100, '%', 0);
-    if (p.temp_source !== 'fixed') O.read('温度', T, '°C', 0);
+    O.read('Spread', clamp(st.x, 0, 1) * 100, '%', 0);
+    if (p.temp_source !== 'fixed') O.read('Temperature', T, '°C', 0);
   };
 
   impl.gas_pressure = function (F) {
@@ -464,10 +464,10 @@
     for (i = 0; i < (3 - rows) * 3; i++) O.add(i, [90, 90, 90], 0.25);
     if (p.sound) O.sing(120 * P, 0.25);
     O.buzz((P - 1) / 4 * 0.5);
-    O.read('体积', v * 100, '%', 0);
-    O.read('压强', P, 'atm', 2);
+    O.read('Volume', v * 100, '%', 0);
+    O.read('Pressure', P, 'atm', 2);
     O.read('P × V', P * v, '', 2);
-    O.plot('压强 atm', P);
+    O.plot('Pressure atm', P);
   };
 
   impl.half_life = function (F) {
@@ -480,13 +480,13 @@
       if (st.alive[i] && Math.random() < prob) { st.alive[i] = 0; O.clicks++; O.add(i, WHITE, 1); }
       if (st.alive[i]) { n++; O.add(i, c, 1); } else O.add(i, [30, 30, 30], 1);
     }
-    O.read('剩余原子核', n, '/ 9', 0);
-    O.read('时间', F.t - st.t0, 's', 1);
-    O.read('半衰期', p.half_life_s, 's', 1);
-    O.plot('剩余 N', n);
+    O.read('Nuclei left', n, '/ 9', 0);
+    O.read('Time', F.t - st.t0, 's', 1);
+    O.read('Half-life', p.half_life_s, 's', 1);
+    O.plot('N left', n);
   };
 
-  var FORCE_LABEL = { magnet_repel: '磁斥力', magnet_attract: '磁吸力', gravity: '引力', electric: '电场力', generic: '作用力' };
+  var FORCE_LABEL = { magnet_repel: 'Magnetic repulsion', magnet_attract: 'Magnetic attraction', gravity: 'Gravity', electric: 'Electric force', generic: 'Force' };
   impl.force_field = function (F) {
     var p = F.p, I = F.I, O = F.O, f = 0, bySound = p.proximity === 'sound';
     if (bySound) {
@@ -505,10 +505,10 @@
     O.fill(hex(p.color), 0.06 + 0.94 * f);
     if (p.vibrate) O.buzz(f);
     if (p.sound && f > 0.02) O.sing(150 + 650 * f, 0.15 + 0.35 * f);
-    if (bySound) O.read('听到对方的声音', I.beacon * 100, '%', 0);
-    else O.read('距离', I.dist == null ? '超出量程' : I.dist / 10, I.dist == null ? '' : 'cm', 1);
-    O.read(FORCE_LABEL[p.kind] || '作用力', f * 100, '%', 0);
-    O.plot('力 %', f * 100);
+    if (bySound) O.read('Other board heard at', I.beacon * 100, '%', 0);
+    else O.read('Distance', I.dist == null ? 'out of range' : I.dist / 10, I.dist == null ? '' : 'cm', 1);
+    O.read(FORCE_LABEL[p.kind] || 'Force', f * 100, '%', 0);
+    O.plot('Force %', f * 100);
   };
 
   impl.reaction_force = function (F) {
@@ -525,11 +525,11 @@
     var f = Math.max(st.kick, push);
     O.fill(hex(p.color), f);
     O.buzz(f);
-    O.read('距离', I.dist == null ? '超出量程' : I.dist / 10, I.dist == null ? '' : 'cm', 1);
-    O.read('接近速度', I.dv / 10, 'cm/s', 0);
-    O.read('反作用力', f * 100, '%', 0);
-    if (st.last) O.read('上次撞击速度', st.last / 10, 'cm/s', 0);
-    O.plot('反作用力 %', f * 100);
+    O.read('Distance', I.dist == null ? 'out of range' : I.dist / 10, I.dist == null ? '' : 'cm', 1);
+    O.read('Approach speed', I.dv / 10, 'cm/s', 0);
+    O.read('Reaction force', f * 100, '%', 0);
+    if (st.last) O.read('Last impact speed', st.last / 10, 'cm/s', 0);
+    O.plot('Reaction force %', f * 100);
   };
 
   impl.spring = function (F) {
@@ -539,21 +539,21 @@
     O.bar(k, x >= 0 ? [255, 40, 40] : [40, 90, 255]);
     O.buzz(k * 0.8);
     if (k > 0.03) O.sing(220 + 440 * k, 0.2 + 0.2 * k);
-    O.read('形变 x', x * 100, 'cm', 1);
-    O.read('弹力 F = kx', force, 'N', 2);
-    O.read('弹性势能', 0.5 * p.k_n_per_m * x * x, 'J', 3);
+    O.read('Stretch x', x * 100, 'cm', 1);
+    O.read('Force F = kx', force, 'N', 2);
+    O.read('Elastic energy', 0.5 * p.k_n_per_m * x * x, 'J', 3);
     O.plot('F (N)', force);
   };
 
   impl.geiger = function (F) {
     var p = F.p, st = F.st, I = F.I, O = F.O;
     var rate = I.dist == null ? 0 : Math.min(p.strength * Math.pow(100 / Math.max(I.dist, 20), 2), 300);
-    var shield = '无';
+    var shield = 'none';
     if (p.shields) {
       O.btn[0] = [70, 70, 60]; O.btn[1] = [40, 60, 90]; O.btn[2] = [50, 50, 50];
-      if (I.down[3]) { rate *= 0.03; shield = '铅'; }
-      else if (I.down[2]) { rate *= 0.35; shield = '铝'; }
-      else if (I.down[1]) { rate *= 0.85; shield = '纸'; }
+      if (I.down[3]) { rate *= 0.03; shield = 'lead'; }
+      else if (I.down[2]) { rate *= 0.35; shield = 'aluminium'; }
+      else if (I.down[1]) { rate *= 0.85; shield = 'paper'; }
     }
     rate += p.background;
     var n = poisson(rate * F.dt);
@@ -561,10 +561,10 @@
     st.flash = (st.flash || 0) * Math.exp(-F.dt * 14);
     O.fill([40, 255, 80], st.flash);
     st.cps = st.cps == null ? rate : lerp(st.cps, n / F.dt, 0.05);
-    O.read('计数率', st.cps, '次/秒', 1);
-    O.read('距离', I.dist == null ? '超出量程' : I.dist / 10, I.dist == null ? '' : 'cm', 1);
-    if (p.shields) O.read('屏蔽', shield);
-    O.plot('计数率', st.cps);
+    O.read('Count rate', st.cps, 'counts/s', 1);
+    O.read('Distance', I.dist == null ? 'out of range' : I.dist / 10, I.dist == null ? '' : 'cm', 1);
+    if (p.shields) O.read('Shield', shield);
+    O.plot('Count rate', st.cps);
   };
 
   impl.doppler = function (F) {
@@ -574,35 +574,35 @@
     O.sing(f, 0.4);
     var k = clamp(v / 60, -1, 1);
     O.fill(k >= 0 ? mix([120, 120, 120], [40, 80, 255], k) : mix([120, 120, 120], [255, 50, 30], -k), 0.8);
-    O.read('真实速度', I.dv / 10, 'cm/s', 0);
-    O.read('听到的频率', f, 'Hz', 0);
-    O.read('状态', v > 2 ? '靠近 → 音调升高' : v < -2 ? '远离 → 音调降低' : '静止');
-    O.plot('频率 Hz', f);
+    O.read('Real speed', I.dv / 10, 'cm/s', 0);
+    O.read('Pitch heard', f, 'Hz', 0);
+    O.read('Motion', v > 2 ? 'approaching → pitch rises' : v < -2 ? 'moving away → pitch falls' : 'still');
+    O.plot('Frequency Hz', f);
   };
 
   impl.sonar = function (F) {
     var p = F.p, st = F.st, I = F.I, O = F.O;
     if (I.dist == null || I.dist > p.max_mm) {
-      O.read('距离', '无目标');
+      O.read('Distance', 'no target');
       return;
     }
     var k = clamp(I.dist / p.max_mm, 0, 1), gap = 0.07 + 0.9 * k;
     if (st.next == null || F.t >= st.next) { st.next = F.t + gap; O.beep(1400 - 800 * k, 45); st.ping = 1; }
     st.ping = (st.ping || 0) * Math.exp(-F.dt * 10);
     O.bar(1 - k, mix([0, 255, 90], [255, 40, 0], 1 - k), 0.4 + 0.6 * st.ping);
-    O.read('距离', I.dist / 10, 'cm', 1);
-    O.read('声波往返时间', 2 * I.dist / 1000 / VSOUND * 1000, 'ms', 2);
-    O.plot('距离 cm', I.dist / 10);
+    O.read('Distance', I.dist / 10, 'cm', 1);
+    O.read('Echo time (sound)', 2 * I.dist / 1000 / VSOUND * 1000, 'ms', 2);
+    O.plot('Distance cm', I.dist / 10);
   };
 
   impl.motion_graph = function (F) {
     var p = F.p, I = F.I, O = F.O;
-    if (I.dist == null) { O.read('距离', '超出量程'); return; }
+    if (I.dist == null) { O.read('Distance', 'out of range'); return; }
     O.bar(1 - clamp(I.dist / 1500, 0, 1), [0, 200, 255]);
-    O.read('距离', I.dist / 10, 'cm', 1);
-    O.read('速度', -I.dv / 10, 'cm/s', 0);            // + = moving away, as in a textbook x-t graph
-    if (p.show !== 'velocity') O.plot('距离 cm', I.dist / 10);
-    if (p.show !== 'distance') O.plot('速度 cm/s', -I.dv / 10);
+    O.read('Distance', I.dist / 10, 'cm', 1);
+    O.read('Speed', -I.dv / 10, 'cm/s', 0);            // + = moving away, as in a textbook x-t graph
+    if (p.show !== 'velocity') O.plot('Distance cm', I.dist / 10);
+    if (p.show !== 'distance') O.plot('Speed cm/s', -I.dv / 10);
   };
 
   impl.tilt_ball = function (F) {
@@ -619,8 +619,8 @@
       O.add(i, c, clamp(1 - d, 0, 1));
       O.add(i, [0, 20, 60], 0.3);
     }
-    O.read('倾角', I.tilt, '°', 1);
-    O.read('沿斜面加速度 g·sinθ', G * Math.sin(I.tilt * Math.PI / 180), 'm/s²', 2);
+    O.read('Tilt', I.tilt, '°', 1);
+    O.read('Acceleration down the slope g·sinθ', G * Math.sin(I.tilt * Math.PI / 180), 'm/s²', 2);
   };
 
   impl.inclinometer = function (F) {
@@ -628,13 +628,13 @@
     O.bar(clamp(I.tilt / 60, 0, 1), heatColor(clamp(I.tilt / 60, 0, 1)));
     if (I.press[p.record_button]) {
       st.mu = Math.tan(th); st.at = I.tilt;
-      O.beep(880, 100); F.say('已记录：θ = ' + I.tilt.toFixed(1) + '°，μ = ' + st.mu.toFixed(2), 6);
+      O.beep(880, 100); F.say('Recorded: θ = ' + I.tilt.toFixed(1) + '°, μ = ' + st.mu.toFixed(2), 6);
     }
-    O.read('倾角 θ', I.tilt, '°', 1);
+    O.read('Angle θ', I.tilt, '°', 1);
     O.read('g·sinθ', G * Math.sin(th), 'm/s²', 2);
     O.read('tanθ', Math.tan(clamp(th, 0, 1.5)), '', 2);
-    if (st.mu != null) O.read('记录的 μ', st.mu, '（θ=' + st.at.toFixed(1) + '°）', 2);
-    O.plot('倾角 °', I.tilt);
+    if (st.mu != null) O.read('Recorded μ', st.mu, '(θ=' + st.at.toFixed(1) + '°)', 2);
+    O.plot('Angle °', I.tilt);
   };
 
   impl.free_fall = function (F) {
@@ -642,23 +642,23 @@
     var falling = I.amag < 0.35;
     if (falling && st.t0 == null) st.t0 = F.t;
     if (falling) {
-      O.fill(WHITE, 1); O.sing(1200, 0.3); O.msg = '失重中…';
+      O.fill(WHITE, 1); O.sing(1200, 0.3); O.msg = 'Weightless…';
     } else if (st.t0 != null) {
       var t = F.t - st.t0; st.t0 = null;
       if (t * 1000 >= p.min_ms) {
         st.last = t; st.h = 0.5 * G * t * t;
         O.beep(660, 120);
-        F.say('下落 ' + (t * 1000).toFixed(0) + ' ms → 高度约 ' + (st.h * 100).toFixed(0) + ' cm', 8);
+        F.say('Fell for ' + (t * 1000).toFixed(0) + ' ms → about ' + (st.h * 100).toFixed(0) + ' cm', 8);
       }
     }
     if (!falling) O.fill([0, 40, 120], 0.4);
-    O.read('合加速度', I.amag, 'g', 2);
+    O.read('Total acceleration', I.amag, 'g', 2);
     if (st.last != null) {
-      O.read('下落时间 t', st.last * 1000, 'ms', 0);
+      O.read('Fall time t', st.last * 1000, 'ms', 0);
       O.read('h = ½gt²', st.h * 100, 'cm', 0);
-      O.read('落地速度 gt', G * st.last, 'm/s', 2);
+      O.read('Landing speed gt', G * st.last, 'm/s', 2);
     }
-    O.plot('加速度 g', I.amag);
+    O.plot('Acceleration g', I.amag);
   };
 
   impl.impact = function (F) {
@@ -671,12 +671,12 @@
     }
     var k = clamp(st.lv / 2, 0, 1);
     O.fill(hex(p.color), k); O.buzz(k);
-    O.read('当前加速度', I.amag, 'g', 2);
+    O.read('Acceleration now', I.amag, 'g', 2);
     if (st.peak != null) {
-      O.read('上次冲击峰值', st.peak, 'g', 2);
-      O.read('冲击力 F = ma', p.mass_kg * st.peak * G, 'N', 2);
+      O.read('Last impact peak', st.peak, 'g', 2);
+      O.read('Impact force F = ma', p.mass_kg * st.peak * G, 'N', 2);
     }
-    O.plot('加速度 g', I.amag);
+    O.plot('Acceleration g', I.amag);
   };
 
   impl.pendulum = function (F) {
@@ -704,13 +704,13 @@
     if (st.Ts && st.Ts.length >= 2) {
       var sum = 0; for (i = 0; i < st.Ts.length; i++) sum += st.Ts[i];
       var Tm = sum / st.Ts.length;
-      O.read('周期 T', Tm, 's', 3);
-      O.read('频率', 1 / Tm, 'Hz', 2);
+      O.read('Period T', Tm, 's', 3);
+      O.read('Frequency', 1 / Tm, 'Hz', 2);
       if (p.length_cm > 0) O.read('g = 4π²L/T²', 4 * Math.PI * Math.PI * (p.length_cm / 100) / (Tm * Tm), 'm/s²', 2);
-      else O.read('等效摆长 L', G * Tm * Tm / (4 * Math.PI * Math.PI) * 100, 'cm', 1);
-      O.plot('周期 s', Tm);
-    } else O.read('周期 T', '让它摆动几次…');
-    O.plot('角速度 °/s', s);
+      else O.read('Equivalent length L', G * Tm * Tm / (4 * Math.PI * Math.PI) * 100, 'cm', 1);
+      O.plot('Period s', Tm);
+    } else O.read('Period T', 'let it swing a few times…');
+    O.plot('Rotation °/s', s);
   };
 
   impl.centripetal = function (F) {
@@ -721,10 +721,10 @@
     O.add(ring[at], [0, 220, 255], 1); O.add(ring[(at + 7) % 8], [0, 220, 255], 0.35);
     O.add(4, [255, 255, 255], clamp(a / 20, 0.05, 1));
     if (w > 0.5) O.sing(150 + w * 40, 0.2);
-    O.read('角速度 ω', w, 'rad/s', 2);
-    O.read('转速', I.gyro / 6, '转/分', 0);
-    O.read('向心加速度 ω²r', a, 'm/s²', 2);
-    O.read('相当于', a / G, 'g', 2);
+    O.read('Angular speed ω', w, 'rad/s', 2);
+    O.read('Spin', I.gyro / 6, 'rpm', 0);
+    O.read('Centripetal acceleration ω²r', a, 'm/s²', 2);
+    O.read('That is', a / G, 'g', 2);
     O.plot('a (m/s²)', a);
   };
 
@@ -733,15 +733,15 @@
     st.peak = Math.max((st.peak || 0) * Math.exp(-F.dt * 0.3), I.adev);
     var k = clamp(I.adev / (p.threshold_g * 3), 0, 1);
     O.bar(k, heatColor(k));
-    if (I.adev > p.threshold_g) { O.sing(880, 0.4); O.msg = '检测到震动！'; }
-    O.read('振动', I.adev, 'g', 3);
-    O.read('近期峰值', st.peak, 'g', 3);
-    O.plot('振动 g', I.adev);
+    if (I.adev > p.threshold_g) { O.sing(880, 0.4); O.msg = 'Tremor detected!'; }
+    O.read('Vibration', I.adev, 'g', 3);
+    O.read('Recent peak', st.peak, 'g', 3);
+    O.plot('Vibration g', I.adev);
   };
 
   impl.energy = function (F) {
     var p = F.p, I = F.I, O = F.O;
-    if (I.dist == null) { O.read('高度', '超出量程'); return; }
+    if (I.dist == null) { O.read('Height', 'out of range'); return; }
     var h = I.dist / 1000, v = I.dv / 1000, pe = p.mass_kg * G * h, ke = 0.5 * p.mass_kg * v * v;
     var full = p.mass_kg * G * p.max_height_cm / 100;
     var nP = clamp(pe / full, 0, 1) * 9, nK = clamp(ke / full, 0, 1) * 9;
@@ -749,20 +749,20 @@
       O.add(BAR[i], [40, 90, 255], clamp(nP - i, 0, 1));
       O.add(BAR[8 - i], [255, 40, 30], clamp(nK - i, 0, 1));
     }
-    O.read('高度 h', h * 100, 'cm', 1);
-    O.read('速度 v', Math.abs(v), 'm/s', 2);
-    O.read('势能 mgh', pe, 'J', 3);
-    O.read('动能 ½mv²', ke, 'J', 3);
-    O.plot('势能 J', pe); O.plot('动能 J', ke);
+    O.read('Height h', h * 100, 'cm', 1);
+    O.read('Speed v', Math.abs(v), 'm/s', 2);
+    O.read('Potential mgh', pe, 'J', 3);
+    O.read('Kinetic ½mv²', ke, 'J', 3);
+    O.plot('Potential J', pe); O.plot('Kinetic J', ke);
   };
 
   impl.sound_meter = function (F) {
     var p = F.p, I = F.I, O = F.O, lv = I.mic * 100;
     O.bar(I.mic, mix([0, 230, 90], [255, 30, 0], I.mic));
-    if (lv > p.threshold) { O.msg = '太吵了！'; O.buzz(0.4); }
-    O.read('声音强度', lv, '%', 0);
-    O.read('相对分贝', I.mic > 0.001 ? 20 * Math.log(I.mic) / Math.LN10 : -60, 'dB', 0);
-    O.plot('声音 %', lv);
+    if (lv > p.threshold) { O.msg = 'Too loud!'; O.buzz(0.4); }
+    O.read('Loudness', lv, '%', 0);
+    O.read('Relative level', I.mic > 0.001 ? 20 * Math.log(I.mic) / Math.LN10 : -60, 'dB', 0);
+    O.plot('Loudness %', lv);
   };
 
   var NOTES = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'];
@@ -775,11 +775,11 @@
     if (F.g.on) O.sing(f, 0.45);
     var semis = 12 * Math.log(f / 440) / Math.LN2 + 57;          // 0 = C0
     O.fill(hsv(((semis % 12) + 12) % 12 * 30, 1, 1), 0.8);
-    O.read('频率 f', f, 'Hz', 0);
-    O.read('周期 T', 1000 / f, 'ms', 2);
-    O.read('波长 λ = v/f', VSOUND / f * 100, 'cm', 1);
+    O.read('Frequency f', f, 'Hz', 0);
+    O.read('Period T', 1000 / f, 'ms', 2);
+    O.read('Wavelength λ = v/f', VSOUND / f * 100, 'cm', 1);
     var n = Math.round(semis);
-    O.read('最接近的音', NOTES[((n % 12) + 12) % 12] + Math.floor(n / 12));
+    O.read('Nearest note', NOTES[((n % 12) + 12) % 12] + Math.floor(n / 12));
   };
 
   impl.resonance = function (F) {
@@ -789,11 +789,11 @@
     a = clamp(a, 0, 1);
     O.fill(mix([0, 60, 255], [255, 30, 0], a), 0.1 + 0.9 * a);
     O.buzz(a); O.sing(f, 0.15 + 0.35 * a);
-    if (a > 0.9) O.msg = '共振！';
-    O.read('驱动频率', f, 'Hz', 0);
-    O.read('固有频率', p.natural_hz, 'Hz', 0);
-    O.read('振幅', a * 100, '%', 0);
-    O.plot('振幅 %', a * 100);
+    if (a > 0.9) O.msg = 'Resonance!';
+    O.read('Driving frequency', f, 'Hz', 0);
+    O.read('Natural frequency', p.natural_hz, 'Hz', 0);
+    O.read('Amplitude', a * 100, '%', 0);
+    O.plot('Amplitude %', a * 100);
   };
 
   impl.beats = function (F) {
@@ -804,7 +804,7 @@
     O.fill([255, 200, 0], fb < 0.05 ? 1 : env);
     O.read('f₁', p.f1_hz, 'Hz', 0);
     O.read('f₂', f2, 'Hz', 0);
-    O.read('拍频 |f₁ − f₂|', fb, 'Hz', 0);
+    O.read('Beat frequency |f₁ − f₂|', fb, 'Hz', 0);
   };
 
   impl.wave = function (F) {
@@ -815,9 +815,9 @@
       var y = Math.sin(st.ph - (i % 3) * 2.1);            // wavelength = 3 columns
       O.add(i, c, clamp(1 - Math.abs((1 - Math.floor(i / 3)) - y) * 0.9, 0, 1));
     }
-    O.read('频率 f', f, 'Hz', 2);
-    O.read('波长 λ', 3, '格', 0);
-    O.read('波速 v = fλ', f * 3, '格/秒', 1);
+    O.read('Frequency f', f, 'Hz', 2);
+    O.read('Wavelength λ', 3, 'pixels', 0);
+    O.read('Wave speed v = fλ', f * 3, 'pixels/s', 1);
   };
 
   impl.color_mixing = function (F) {
@@ -835,9 +835,9 @@
     for (i = 0; i < 3; i++) O.btn[i] = scale(prim[i], st.on[i] ? 1 : 0.2);
     O.fill(c, 1);
     var key = (c[0] ? 'R' : '') + (c[1] ? 'G' : '') + (c[2] ? 'B' : '');
-    var names = { '': '黑', R: '红', G: '绿', B: '蓝', RG: '黄', RB: '品红', GB: '青', RGB: '白' };
-    O.read('混合结果', names[key]);
-    O.read('模式', p.mode === 'subtractive' ? '减色 (颜料 / 滤光片)' : '加色 (光)');
+    var names = { '': 'black', R: 'red', G: 'green', B: 'blue', RG: 'yellow', RB: 'magenta', GB: 'cyan', RGB: 'white' };
+    O.read('Result', names[key]);
+    O.read('Mode', p.mode === 'subtractive' ? 'subtractive (pigment / filters)' : 'additive (light)');
   };
 
   impl.circuit = function (F) {
@@ -851,12 +851,12 @@
     if (p.load !== 'bulb') O.spin = Math.max(O.spin, k);
     O.btn[0] = st.sw[0] ? [0, 255, 60] : [90, 0, 0];
     if (p.mode !== 'single') O.btn[1] = st.sw[1] ? [0, 255, 60] : [90, 0, 0];
-    O.read('电路', closed ? '通路' : '断路');
-    O.read('电压 U', p.voltage, 'V', 1);
-    O.read('总电阻 R', R, 'Ω', 0);
-    O.read('电流 I = U/R', cur * 1000, 'mA', 0);
-    O.read('灯泡功率', cur * cur * p.r_bulb, 'W', 2);
-    O.plot('电流 mA', cur * 1000);
+    O.read('Circuit', closed ? 'closed' : 'open');
+    O.read('Voltage V', p.voltage, 'V', 1);
+    O.read('Total resistance R', R, 'Ω', 0);
+    O.read('Current I = V/R', cur * 1000, 'mA', 0);
+    O.read('Bulb power', cur * cur * p.r_bulb, 'W', 2);
+    O.plot('Current mA', cur * 1000);
   };
 
   impl.reaction_time = function (F) {
@@ -864,11 +864,11 @@
     O.btn[0] = [255, 255, 255];
     if (!st.mode) st.mode = 'idle';
     if (st.mode === 'idle') {
-      O.fill([20, 20, 60], 1); O.msg = '按下按钮 1 开始';
+      O.fill([20, 20, 60], 1); O.msg = 'Press button 1 to start';
       if (I.press[1]) { st.mode = 'wait'; st.go = F.t + 1.5 + Math.random() * 2.5; }
     } else if (st.mode === 'wait') {
-      O.fill([120, 0, 0], 1); O.msg = '等绿灯…';
-      if (I.press[1]) { st.mode = 'idle'; O.beep(200, 300); F.say('抢跑了！', 2); }
+      O.fill([120, 0, 0], 1); O.msg = 'Wait for green…';
+      if (I.press[1]) { st.mode = 'idle'; O.beep(200, 300); F.say('Too early!', 2); }
       else if (F.t >= st.go) { st.mode = 'go'; st.t0 = F.t; O.beep(1000, 80); }
     } else {
       O.fill([0, 255, 60], 1);
@@ -876,13 +876,13 @@
         var ms = (F.t - st.t0) * 1000;
         st.last = ms; st.best = st.best == null ? ms : Math.min(st.best, ms);
         st.mode = 'idle';
-        F.say('反应时间 ' + ms.toFixed(0) + ' ms', 4);
+        F.say('Reaction time ' + ms.toFixed(0) + ' ms', 4);
       } else if (F.t - st.t0 > 3) st.mode = 'idle';
     }
     if (st.last != null) {
-      O.read('反应时间', st.last, 'ms', 0);
-      O.read('最好成绩', st.best, 'ms', 0);
-      O.read('尺子会下落', 0.5 * G * Math.pow(st.last / 1000, 2) * 100, 'cm', 1);
+      O.read('Reaction time', st.last, 'ms', 0);
+      O.read('Best', st.best, 'ms', 0);
+      O.read('A ruler would fall', 0.5 * G * Math.pow(st.last / 1000, 2) * 100, 'cm', 1);
     }
   };
 
@@ -898,11 +898,11 @@
         O.hiss(a * clamp(1.2 / km, 0.25, 1)); O.buzz(a * 0.6);
         st.heard = true;
       }
-      if (age < delay) O.read('闪电后已过', age, 's', 1);
+      if (age < delay) O.read('Since the flash', age, 's', 1);
       if (age > delay + 2) st.t0 = null;
     } else O.fill([10, 10, 40], 1);
-    O.read('雷暴距离', km, 'km', 1);
-    O.read('雷声延迟 = 距离 / 声速', delay, 's', 1);
+    O.read('Storm distance', km, 'km', 1);
+    O.read('Thunder delay = distance / speed of sound', delay, 's', 1);
   };
 
   impl.stopwatch = function (F) {
@@ -915,14 +915,14 @@
     if (I.press[3]) { st.acc = 0; st.t0 = null; }
     var t = st.acc + (st.t0 != null ? F.t - st.t0 : 0);
     O.add(4, st.t0 != null ? [0, 255, 60] : [255, 160, 0], st.t0 != null && (t % 1) > 0.5 ? 0.2 : 1);
-    O.read('计时', t, 's', 2);
+    O.read('Stopwatch', t, 's', 2);
   };
 
   impl.motor_drive = function (F) {
     if (!F.g.on) return;
     var k = clamp(norm(F, F.p.source) * F.p.max, 0, 1);
     F.O.spin = Math.max(F.O.spin, k);
-    F.O.read('电机功率', k * 100, '%', 0);
+    F.O.read('Motor power', k * 100, '%', 0);
   };
 
   impl.map = function (F) {
@@ -1067,7 +1067,7 @@
         O.btn[r.button - 1] = scale(hex(r.flame_color), 0.4);
         if (I.press[r.button]) {
           eng.lab.flame = { c: hex(r.flame_color), until: now + 8 };
-          say('放入火焰：' + r.name, 3);
+          say('Into the flame: ' + r.name, 3);
         }
       });
       eng.items.forEach(function (it) {

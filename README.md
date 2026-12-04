@@ -4,13 +4,13 @@ A teacher says what they want to show the class. Claude plans the experiment. On
 small electronics board (an [Atech](https://atech.dev) Big Kit) acts it
 out with lights, vibration and sound, or measures it for real.
 
-> "我想演示焰色反应" → the light grid becomes a flame; two buttons and the knob are
+> "Show a flame test" → the light grid becomes a flame; two buttons and the knob are
 > three metal salts; each turns the flame its real colour.
 >
-> "两块磁铁靠近时斥力变大" → two students hold a board each; the nearer the boards,
+> "Two magnets that push harder as they get closer" → two students hold a board each; the nearer the boards,
 > the harder they buzz.
 
-The page is in Chinese; Claude answers in whatever language the teacher speaks.
+The page is in English; pick the speech language in the page, and Claude answers in whatever language the teacher speaks.
 
 ## How it works
 
@@ -45,7 +45,7 @@ All 12 ports of the Big Kit's 14-port board ([firmware/project.yaml](firmware/pr
 | 5 | Distance sensor | Distance to a wall or hand, 2 cm to 4 m |
 | 6 | Motion sensor | Tilt, shake, free fall, swing, spin |
 | 7 | Light grid | 3 × 3 colour pixels: flame, beaker, bar, particles |
-| 9 | DC motor | Reversed rapidly it buzzes: the "force" you can feel |
+| 9 | DC motor | With an off-centre weight on its shaft it buzzes: the "force" you can feel |
 | 10, 11 | Button × 2 | Reagents, switches |
 | 13, 14 | Speaker | Tones |
 
@@ -60,7 +60,7 @@ it hears it, the nearer the other board, the harder it buzzes. The firmware filt
 for that one frequency, so talking in the room does not set it off. This works with
 no laptop at all, on two power banks: make one board red and the other blue (hold
 the knob a second time). With one board on the laptop, the page shows
-the force and the chart. With only one board, tick "电脑发出信标声" and the laptop
+the force and the chart. With only one board, tick "Laptop plays the other board's tone" and the laptop
 plays the other pole.
 
 ## Run it
@@ -106,8 +106,8 @@ Not yet tried, because this was built without a board, a browser or Claude
 credentials at hand:
 
 - **On a real board.** In particular the two-board sensing: the tone volume, how far
-  apart the boards still hear each other, and whether reversing the motor buzzes
-  strongly enough with nothing on its shaft (a bit of tape on the shaft helps).
+  apart the boards still hear each other, and how strong the buzz is. The motor needs
+  an off-centre weight on its shaft (a blob of hot glue, a bent paperclip): add one.
 - **In a real browser.** Layout, voice recognition and Web Serial.
 - **A live Claude request.** The request code follows the SDK's documented shapes and
   its fallback path is tested, but no plan has come back from the API yet.

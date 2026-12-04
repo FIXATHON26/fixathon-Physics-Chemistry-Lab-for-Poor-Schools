@@ -196,7 +196,7 @@ def normalize_plan(raw: dict) -> dict:
         seen.add(b)
         flame = r.get("flame_color") or ""
         reagents.append({
-            "button": b, "name": str(r.get("name") or f"试剂 {b}")[:30],
+            "button": b, "name": str(r.get("name") or f"Reagent {b}")[:30],
             "color": r["color"] if HEX.match(str(r.get("color") or "")) else "#ffffff",
             "flame_color": flame if HEX.match(str(flame)) else "",
         })
@@ -218,7 +218,7 @@ def normalize_plan(raw: dict) -> dict:
     controls = [{"control": c["control"], "role": str(c.get("role") or "")}
                 for c in raw.get("controls") or [] if c.get("control") in CONTROLS]
     return {
-        "title": str(raw.get("title") or "实验"),
+        "title": str(raw.get("title") or "Experiment"),
         "subject": raw.get("subject") if raw.get("subject") in ("physics", "chemistry", "both") else "physics",
         "summary": str(raw.get("summary") or ""),
         "honesty": str(raw.get("honesty") or ""),
@@ -237,8 +237,8 @@ def normalize_plan(raw: dict) -> dict:
 def offline_plan(text: str) -> tuple[dict | None, str]:
     p = presets.match(text)
     if p:
-        return normalize_plan(p), f"已从内置实验中选出最接近的：{p['title']}。"
-    return None, "内置实验里没有匹配的；请换个说法，或点击下方的内置实验。"
+        return normalize_plan(p), f"Showing the nearest built-in experiment: {p['title']}."
+    return None, "No built-in experiment matches; try other words, or pick one below."
 
 
 class NoCredentials(Exception):
@@ -270,14 +270,14 @@ async def claude_plan(text: str, current: dict | None) -> dict:
             raise NoCredentials() from e
         raise
     if response.stop_reason == "refusal":
-        raise ValueError("Claude 拒绝了这个请求，请换一种说法。")
+        raise ValueError("Claude declined this request. Try putting it another way.")
     if response.stop_reason == "max_tokens":
-        raise ValueError("方案太长被截断了，请把要求说得简单一些。")
+        raise ValueError("The plan was cut off for length. Ask for something simpler.")
     body = next((b.text for b in response.content if b.type == "text"), "")
     try:
         return json.loads(body)
     except json.JSONDecodeError as e:
-        raise ValueError("Claude 的回答不是有效的方案，请再试一次。") from e
+        raise ValueError("Claude did not return a valid plan. Try again.") from e
 
 
 async def _ask(content: str):
@@ -298,10 +298,10 @@ async def api_plan(request: Request) -> JSONResponse:
     try:
         body = await request.json()
     except json.JSONDecodeError:
-        return JSONResponse({"error": "请求不是 JSON"}, status_code=400)
+        return JSONResponse({"error": "The request is not JSON"}, status_code=400)
     text = str(body.get("text") or "").strip()
     if not text:
-        return JSONResponse({"error": "没有听到内容"}, status_code=400)
+        return JSONResponse({"error": "Nothing was heard"}, status_code=400)
     current = body.get("current") if isinstance(body.get("current"), dict) else None
 
     problem = None
@@ -309,21 +309,21 @@ async def api_plan(request: Request) -> JSONResponse:
         plan = normalize_plan(await claude_plan(text[:2000], current))
         if plan["effects"]:
             return JSONResponse({"plan": plan, "source": "claude", "model": MODEL})
-        problem = "Claude 的方案里没有可运行的效果。"
+        problem = "Claude's plan had no effect that can run."
     except ValueError as e:
         problem = str(e)
     except anthropic.AuthenticationError:
-        problem = "Claude 凭据无效。"
+        problem = "The Claude credentials are not valid."
     except anthropic.PermissionDeniedError:
-        problem = "这个 Claude 凭据没有使用该模型的权限。"
+        problem = "These Claude credentials may not use this model."
     except anthropic.RateLimitError:
-        problem = "Claude 请求过于频繁，请稍后再试。"
+        problem = "Too many Claude requests. Try again in a moment."
     except anthropic.APIStatusError as e:
-        problem = f"Claude 服务出错（{e.status_code}）。"
+        problem = f"The Claude service returned an error ({e.status_code})."
     except anthropic.APIConnectionError:
-        problem = "连不上 Claude 服务，请检查网络。"
+        problem = "Cannot reach the Claude service. Check the network."
     except NoCredentials:
-        problem = "还没有配置 Claude 凭据：在终端运行 ant auth login，或设置 ANTHROPIC_API_KEY 后重启服务。"
+        problem = "Claude is not set up yet: run \"ant auth login\" in a terminal, or set ANTHROPIC_API_KEY, then restart the server."
 
     plan, note = offline_plan(text)
     return JSONResponse({"plan": plan, "source": "offline", "notice": f"{problem} {note}"})
@@ -337,7 +337,7 @@ async def api_catalog(_: Request) -> JSONResponse:
 async def api_preset(request: Request) -> JSONResponse:
     p = presets.BY_ID.get(request.path_params["id"])
     if not p:
-        return JSONResponse({"error": "没有这个内置实验"}, status_code=404)
+        return JSONResponse({"error": "No such built-in experiment"}, status_code=404)
     return JSONResponse({"plan": normalize_plan(p), "source": "preset"})
 
 
