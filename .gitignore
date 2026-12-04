@@ -5,3 +5,4 @@ firmware/build/
 firmware/AGENTS.md
 firmware/CLAUDE.md
 .env
+.claude/

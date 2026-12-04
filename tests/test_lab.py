@@ -639,6 +639,18 @@ def test_induction_a_slow_push_makes_a_small_current_not_none():
     assert sum(pushed) >= 0.9 * len(pushed), sum(pushed)
 
 
+def test_induction_a_still_board_read_15_times_a_second_shows_no_current():
+    """Gaussian sensor noise (2 mm), each reading seen on two frames as at 15 readings a second:
+    the motion gate must not take the scatter for a slope (it did, in 5-8 % of frames, while a
+    repeated reading counted twice and 3 standard errors stood in for few readings)."""
+    gauss = ("(function (k) { function u(j) { var x = Math.sin(j * 12.9898 + 78.233) * 43758.5453; return x - Math.floor(x); }"
+             " return Math.sqrt(-2 * Math.log(u(2 * k) + 1e-12)) * Math.cos(2 * Math.PI * u(2 * k + 1)); })")
+    still = "function (t) { var k = Math.floor(t * 15); return {az: 1, dist: 200 + 2 * %s(k), presses: [0, 0, 0]}; }" % gauss
+    f = run(one("induction"), 40, still)["frames"]
+    moving = [val(x, "Induced current (simulated)") != 0 for x in f if x["t"] > 1]
+    assert sum(moving) <= 0.01 * len(moving), (sum(moving), len(moving))
+
+
 def test_induction_lines_through_the_coil_change_over_the_distances_taught():
     c = _scenes()
     held = lambda mm: _induction_drawn(c, one("induction"), 1, STILL % (mm, 0, 0))["texts"]
@@ -771,6 +783,14 @@ def test_lens_screen_at_exactly_4f_has_one_sharp_place_not_two():
     first = "function (t) { return {az: 1, dist: t < 1 ? 150 : 200, presses: [0, 0, 0]}; }"        # the nearer of the two places
     two = [t for fr in _lens_frames({"screen_cm": 45}, 3, first, 3) for t in fr["texts"]]
     assert not [t for t in two if "one sharp place" in t] and any("second sharp place" in t for t in two)
+
+
+def test_lens_screen_just_beyond_4f_still_has_two_places_of_different_size():
+    # S = 41.5 cm, f = 10, narrow aperture: the places (16.8 and 24.7 cm) are sharp all the way between,
+    # but the images are x1.47 and x0.68. The page must not call them one place where u = v.
+    near = "function (t) { return {az: 1, dist: 168, presses: [0, 0, 0]}; }"
+    texts = [t for fr in _lens_frames({"screen_cm": 41.5, "aperture_cm": 2}, 2, near, 2) for t in fr["texts"]]
+    assert not [t for t in texts if "one sharp place" in t or "only sharp place" in t], texts
 
 
 def test_lens_small_screen_note_is_a_whole_short_answer():

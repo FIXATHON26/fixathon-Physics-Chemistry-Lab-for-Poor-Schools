@@ -1134,6 +1134,50 @@
     for (i = 0; i < n; i++) res += Math.pow(win[i][1] - dm - b * (win[i][0] - tm), 2);
     return { b: b, se: Math.sqrt(res / (n - 2) / stt) };
   }
+  // Student's t: the value a slope estimated from `dof` degrees of freedom exceeds, in units of its
+  // standard error, with two-sided probability `p` when there is no real slope. Exact, from the
+  // regularized incomplete beta function (Numerical Recipes 6.4), solved by bisection.
+  function lgamma(x) {
+    var c = [76.18009172947146, -86.50532032941677, 24.01409824083091, -1.231739572450155, 0.1208650973866179e-2, -0.5395239384953e-5];
+    var y = x, t = x + 5.5, ser = 1.000000000190015;
+    t -= (x + 0.5) * Math.log(t);
+    for (var j = 0; j < 6; j++) ser += c[j] / ++y;
+    return -t + Math.log(2.5066282746310005 * ser / x);
+  }
+  function betacf(a, b, x) {
+    var qab = a + b, qap = a + 1, qam = a - 1, c = 1, d = 1 - qab * x / qap, m, h, aa, del;
+    d = 1 / (Math.abs(d) < 1e-300 ? 1e-300 : d); h = d;
+    for (m = 1; m <= 300; m++) {
+      var m2 = 2 * m;
+      aa = m * (b - m) * x / ((qam + m2) * (a + m2));
+      d = 1 + aa * d; d = 1 / (Math.abs(d) < 1e-300 ? 1e-300 : d); c = 1 + aa / c; if (Math.abs(c) < 1e-300) c = 1e-300; h *= d * c;
+      aa = -(a + m) * (qab + m) * x / ((a + m2) * (qap + m2));
+      d = 1 + aa * d; d = 1 / (Math.abs(d) < 1e-300 ? 1e-300 : d); c = 1 + aa / c; if (Math.abs(c) < 1e-300) c = 1e-300;
+      del = d * c; h *= del;
+      if (Math.abs(del - 1) < 1e-12) break;
+    }
+    return h;
+  }
+  function ibeta(a, b, x) {
+    if (x <= 0) return 0;
+    if (x >= 1) return 1;
+    var bt = Math.exp(lgamma(a + b) - lgamma(a) - lgamma(b) + a * Math.log(x) + b * Math.log(1 - x));
+    return x < (a + 1) / (a + b + 2) ? bt * betacf(a, b, x) / a : 1 - bt * betacf(b, a, 1 - x) / b;
+  }
+  var tCache = {};
+  function tCritical(dof, p) {
+    var key = dof + ':' + p;
+    if (tCache[key]) return tCache[key];
+    var lo = 0, hi = 1e6;                              // two-sided tail of t is I_{dof/(dof+t^2)}(dof/2, 1/2)
+    for (var k = 0; k < 200; k++) {
+      var mid = (lo + hi) / 2;
+      if (ibeta(dof / 2, 0.5, dof / (dof + mid * mid)) > p) lo = mid; else hi = mid;
+    }
+    return (tCache[key] = (lo + hi) / 2);
+  }
+  // The chance that noise alone lies beyond three standard deviations of a normal distribution.
+  var THREE_SIGMA_P = 0.0026997960632601866;
+
   impl.induction = function (F) {
     var p = F.p, st = F.st, I = F.I, O = F.O, i;
     var turns = Math.max(F.spec.turns.min, p.turns + I.knob * p.turns_per_click);
@@ -1154,11 +1198,15 @@
       if (I.dist == null || st.d == null || Math.abs(I.dist - st.d) > 300) st.win = [];
       st.d = I.dist;
       var dcm = I.dist == null ? null : I.dist / 10;
-      if (dcm != null) { phi = fluxPerTurn(dcm); st.win.push([F.t, I.dist]); }
+      if (dcm != null) phi = fluxPerTurn(dcm);
+      // One point per new reading: a reading the page sees on several frames is still one sample.
+      if (dcm != null && I.dist !== st.lastD) st.win.push([F.t, I.dist]);
+      st.lastD = I.dist;
       while (st.win.length && st.win[0][0] < F.t - SPEED_S) st.win.shift();
-      // Moving, when the slope stands out from the sensor's own scatter by three standard errors.
+      // Moving, when the slope stands out from the sensor's own scatter as rarely as three standard
+      // deviations would by chance, for the few readings there are (Student's t, n - 2 degrees of freedom).
       var fit = slope(st.win);
-      speed = fit && Math.abs(fit.b) > 3 * fit.se ? -fit.b / 10 : 0;                     // cm/s, + = approaching
+      speed = fit && Math.abs(fit.b) > tCritical(st.win.length - 2, THREE_SIGMA_P) * fit.se ? -fit.b / 10 : 0;   // cm/s, + = approaching
       if (speed) {
         var a2 = COIL_CM * COIL_CM;
         rate = 3 * dcm * a2 * Math.sqrt(a2) / Math.pow(dcm * dcm + a2, 2.5) * speed;   // d(phi)/dt
@@ -1237,7 +1285,8 @@
     st.u = u;
     var S = p.screen_cm;
     // At 2f, to within what a hand can hold (3 % of f), the image is the same size; reaching or passing it beeps.
-    var side = Math.abs(u - 2 * f) < Math.max(0.05, 0.03 * f) ? 0 : u < 2 * f ? -1 : 1;
+    var sameSize = Math.max(0.05, 0.03 * f);                          // within this of 2f the image counts as the same size
+    var side = Math.abs(u - 2 * f) < sameSize ? 0 : u < 2 * f ? -1 : 1;
     if (!S && st.side != null && side !== st.side && (side === 0 || st.side !== 0) && !(F.t - st.beepT < 1)) {
       O.beep(880, 120); st.beepT = F.t;
     }
@@ -1289,8 +1338,12 @@
     if (st.canFocus) {                                               // the two sharp places: u + v = S
       var r = Math.sqrt(S * S - 4 * S * f), lo = edge((S - r) / 2, f), hi = edge((S + r) / 2, S);
       st.focusAt = [(S - r) / 2, (S + r) / 2];
-      st.merged = blurAt(S / 2) < tol;                               // between the two places it is still sharp: they are one
-      st.windows = st.merged ? [[lo, hi], [lo, hi]] : [[lo, edge(st.focusAt[0], S / 2)], [edge(st.focusAt[1], S / 2), hi]];
+      // They are one place only when both are the same-size place: u = v = S/2 within the tolerance that
+      // names an image "same size". Two places that are sharp all the way between still differ in size.
+      st.merged = r / 2 < sameSize;
+      var between = blurAt(S / 2) < tol;                              // sharp all the way between: the windows meet at S/2
+      st.windows = st.merged ? [[lo, hi], [lo, hi]]
+        : between ? [[lo, S / 2], [S / 2, hi]] : [[lo, edge(st.focusAt[0], S / 2)], [edge(st.focusAt[1], S / 2), hi]];
     } else st.focusAt = null;
     var isSharp = st.canFocus && sharp > SHARP_MIN;
     st.isSharp = isSharp;
@@ -1721,5 +1774,5 @@
     return eng;
   }
 
-  root.LabEngine = { create: create, impl: impl, hex: hex, indicatorColor: indicatorColor, titrationPh: titrationPh, ELEMENTS: ELEMENTS };
+  root.LabEngine = { create: create, impl: impl, hex: hex, indicatorColor: indicatorColor, titrationPh: titrationPh, tCritical: tCritical, ELEMENTS: ELEMENTS };
 })(typeof window !== 'undefined' ? window : globalThis);

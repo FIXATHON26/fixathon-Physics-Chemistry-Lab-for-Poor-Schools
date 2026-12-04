@@ -271,7 +271,7 @@
       g.stroke();
     }
   }
-  function indGalvanometer(g, x0, y0, w, h, cur) {
+  function indGalvanometer(g, x0, y0, w, h, cur, unsigned) {
     var cx = x0 + w / 2, cy = y0 + h - 34, r = 84, span = 1.2, i;
     var frac = cur === 0 ? 0 : (cur > 0 ? 1 : -1) * U.clamp(Math.sqrt(Math.abs(cur) / 200), 0, 1);
     box(g, x0, y0, w, h, '#1a2029', GLASS, 2);
@@ -288,7 +288,7 @@
     U.line(g, cx, cy, cx + Math.cos(n) * r * 0.93, cy + Math.sin(n) * r * 0.93, col, 4);
     circle(g, cx, cy, 7, col, null);
     var mA = Math.abs(cur) < 10 ? fmt(cur, 1) : fmt(cur, 0);
-    U.text(g, (cur > 0 ? '+' : '') + mA + ' mA', cx, y0 + h - 13, 17, cur === 0 ? DIM : IND_CUR, 'center', true);
+    U.text(g, (cur > 0 && !unsigned ? '+' : '') + mA + ' mA', cx, y0 + h - 13, 17, cur === 0 ? DIM : IND_CUR, 'center', true);   // shaking: a size, no direction
   }
   // Flux and current against the same time axis, last 8 s: the current is the slope of the flux.
   // The flux is scaled to its largest size in the window, its zero line in the middle only when both
@@ -478,7 +478,7 @@
       U.text(g, 'shaking ' + fmt(speed, 2) + ' g', 590, 100, 20, INK, 'center', true);
     }
 
-    indGalvanometer(g, GX, GY, GW, GH, cur);
+    indGalvanometer(g, GX, GY, GW, GH, cur, mode === 'shake');
     indGraph(g, 256, GY, W - 12, GY + 126, hist, mode !== 'shake');
 
     var hint;

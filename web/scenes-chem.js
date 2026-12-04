@@ -395,7 +395,7 @@
     TI.falling = keep;
 
     // ---- the magnified view
-    var CX = 362, CY = 150, R = 104, mx = FX + 26 + wob, my = BB - 30;
+    var CX = 362, CY = 150, R = TI_R, mx = FX + 26 + wob, my = BB - 30;
     g.strokeStyle = '#5a6576'; g.lineWidth = 1.5;
     g.beginPath(); g.arc(mx, my, 11, 0, 2 * Math.PI); g.stroke();
     line(g, mx + 8, my - 8, CX - R * 0.80, CY + R * 0.60, '#5a6576', 1.5);
