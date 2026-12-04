@@ -1,10 +1,12 @@
-"""Voice lab server: the page, the effect catalogue, and the Claude planner.
+"""Hands-on Lab server: the page, the built-in experiments, the effect catalogue,
+and (a small extra for teachers) the Claude planner.
 
     python lab/server.py            # http://localhost:8000
 
-The teacher says what experiment they want; Claude answers with a plan built
-from the effects in catalog.py; the page runs it on the board (Web Serial) or in
-the on-screen simulator. Without Claude credentials the nearest ready-made
+Students pick a built-in experiment and do it with the board in their hands. A
+teacher may also ask for one that is not in the list; Claude answers with a plan
+built from the effects in catalog.py, and the page runs it on the board (Web
+Serial) or in the on-screen simulator. Without Claude credentials the nearest ready-made
 experiment from presets.py is returned instead, and the page says so.
 """
 

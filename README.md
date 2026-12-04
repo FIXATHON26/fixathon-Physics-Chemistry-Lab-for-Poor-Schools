@@ -1,16 +1,27 @@
-# Hands-on Lab: physics and chemistry experiments for schools with no lab
+# Hands-on Lab: children do the experiments with their own hands
 
-Children in schools with no lab equipment learn physics and chemistry from pictures in a
-book. Hands-on Lab lets them do the experiments with their own hands, on one small
-electronics board (an [Atech](https://atech.dev) Big Kit) and a laptop:
+In many poor schools, in Africa, South-East Asia and elsewhere, a science
+lesson is a teacher drawing on the blackboard. There is no lab, no equipment, and the
+children never touch an experiment: they copy a diagram of a pendulum, a lens or a
+titration and try to imagine it. Some things a chalk drawing cannot explain at all,
+and what a child has not done with their own hands they rarely understand.
+
+Hands-on Lab puts the experiment in the child's hands. One small electronics board (an
+[Atech](https://atech.dev) Big Kit) is the pendulum bob, the magnet, the lens, the small
+beaker, the burette; a laptop draws the whole experiment and moves it with what the
+child's hands do. The children take part in every step of the lesson:
 
 - walk toward a wall and watch your own distance-time graph being drawn;
 - swing the board on a string and measure g; drop it on a pillow and time the fall;
 - tilt a book until an eraser slides, press a button, and read the friction coefficient;
 - hold a board each and walk together: two "magnets" that push harder the nearer they get;
 - press a button to pick up potassium permanganate, shake the board to dissolve it,
-  tilt it to pour into the big beaker; turn the knob as a burette tap;
+  tilt it to pour into the big beaker; tip the board as a burette, drop by drop;
   blow the flame out.
+
+The board answers in the hand: it lights up, buzzes, beeps, and its small screen
+shows what you are holding and the reading. One board and one laptop serve a group;
+the children take turns, and the rest of the class watches the drawing.
 
 42 experiments are built in (36 physics, 6 chemistry). Each one opens with what to do,
 what to look for, the science behind it and questions to think about.
@@ -34,8 +45,9 @@ Chosen because they are the hardest to explain with chalk, and made with the mos
   one stays. A magnified view shows the ions: every OH⁻ meets an H⁺, which is why one
   drop at the end changes the pH so much. You get a verdict on how close you stopped.
 
-A smaller feature, for teachers: say or type an experiment that is not in the list
+A small extra for teachers: type (or say) an experiment that is not in the list
 ("show a flame test with copper") and Claude sets it up from the same building blocks.
+Everything else works offline from the built-in list.
 
 ## What the student's hands do
 
@@ -43,11 +55,11 @@ A smaller feature, for teachers: say or type an experiment that is not in the li
 |---|---|---|
 | walks, pushes, lifts, lowers, squeezes a gap | Distance sensor | Motion graphs, Hooke's law, Newton's third law, potential and kinetic energy, Boyle's law, buoyancy, convex lens, electromagnetic induction, Doppler effect, echo ranging, Geiger counter |
 | swings, drops, spins, bounces, slides, taps | Motion sensor (acceleration, rotation) | Pendulum, free fall, circular motion, mass on a spring, collisions, seismograph |
-| tilts | Motion sensor (tilt) | Friction on a slope, ball on a slope, refraction, projectile launcher |
+| tilts | Motion sensor (tilt) | Titration (the burette tap), friction on a slope, ball on a slope, refraction, projectile launcher |
 | brings two boards together | Distance sensors pointed at each other | Two magnets |
 | shakes, tilts to pour | Motion sensor | Dissolving crystals and pouring reagents in every chemistry experiment |
 | claps, sings, blows | The laptop's microphone | Pitch and loudness, blowing out the flame |
-| turns | Knob | Titration, states of matter, resonance, beats, waves, electromagnet, lever, Newton's second law |
+| turns | Knob | States of matter, resonance, beats, waves, electromagnet, lever, Newton's second law |
 | presses | 2 buttons and the knob press | Reagents, flame test, hydrogen pop test, circuits, colour mixing, reaction time, lightning and thunder, specific heat |
 
 What comes back to the student, on the board: a 3 × 3 light grid, a motor that makes it
@@ -77,7 +89,7 @@ experiment that moves with the student's hands, big readouts and a live chart.
 - **No board?** The page simulates one: sliders for the sensors, keys 1 / 2 / 3 for
   the buttons, arrow keys for the knob.
 
-The page is in English. A teacher's request can be spoken in several languages, and
+The page is in English. A teacher's request can be typed in several languages, and
 Claude answers in the language it was asked in.
 
 ## The board
@@ -136,7 +148,7 @@ python server.py               # then open http://localhost:8000 in Chrome or Ed
 
 Chrome or Edge on a computer is required: the page uses Web Serial for the board.
 Claude credentials are only needed for the teachers' "design a new experiment" box
-(its voice input uses the browser's speech recognition, which sends the audio to the
+(its speech input uses the browser's speech recognition, which sends the audio to the
 browser vendor's service). Without them all 42 built-in experiments still work.
 
 Settings: `LAB_MODEL` (default `claude-opus-5-5`), `LAB_EFFORT` (default `low`, for a
@@ -167,7 +179,7 @@ credentials at hand:
   starts a pour and how a real shake reads; how fast the small screen redraws over
   the serial link; how strong the buzz is. The motor needs an off-centre weight on
   its shaft (a blob of hot glue, a bent paperclip): add one.
-- **In a real browser.** Layout, Web Serial and voice recognition.
+- **In a real browser.** Layout, Web Serial, and the teachers' speech input.
 - **A live Claude request.** The request code follows the SDK's documented shapes and
   its fallback path is tested, but no plan has come back from the API yet.
 
