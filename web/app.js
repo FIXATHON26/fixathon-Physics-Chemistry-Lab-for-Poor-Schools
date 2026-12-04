@@ -23,15 +23,17 @@
   // Words for the printed sheet and for sharing boards between groups. (The rest of the page's
   // words are where they were written; this is the place to translate for these parts.)
   var TEXT = {
-    sheetNeed: 'What you need',
+    sheetSetup: 'Setting up the board',
     sheetDo: 'Do it',
-    sheetLook: 'What to look for',
+    sheetHonesty: 'Real or simulated',
     sheetScience: 'The science',
     sheetThink: 'Think about it',
     sheetPitfalls: 'What can go wrong, and how to spot it',
     sheetPredict: 'Predict first, then measure',
     sheetMine: function (unit) { return 'My prediction' + (unit ? ' (' + unit + ')' : '') + ': ______________'; },
     sheetMeasured: function (unit) { return 'The board measured' + (unit ? ' (' + unit + ')' : '') + ': ______________'; },
+    sheetReadout: function (unit) { return 'The readout shows' + (unit ? ' (' + unit + ')' : '') + ': ______________'; },
+    sheetShown: function (unit) { return 'The page shows' + (unit ? ' (' + unit + ')' : '') + ': ______________'; },
     sheetWhy: 'Why they differ: ____________________________________________',
     sheetRotation: 'Who measures when',
     pitfalls: 'What can go wrong',
@@ -417,7 +419,10 @@
       });
     }
     O.reads.forEach(function (r, k) { readNodes[k][0].textContent = fmt(r); readNodes[k][1].textContent = r.unit; });
+    var kindBefore = predictKind();
     lastReads = O.reads;
+    O.reads.forEach(function (r) { readKinds[r.label] = r.kind; });
+    if (predictKind() !== kindBefore) buildSheet();       // the sheet says where the predicted number comes from
 
     $('oDist').textContent = I.dist == null ? 'no target' : Math.round(I.dist) + ' mm';
     $('oRoll').textContent = I.roll.toFixed(0) + '°';
@@ -554,7 +559,7 @@
   // ------------------------------------------------------ predict first
   // The student writes a number down before doing the experiment, then records each trial
   // beside it: the readout named in plan.predict.read, at the moment they press Record.
-  var lastReads = [], pred = null;
+  var lastReads = [], readKinds = {}, pred = null;
 
   function setupPredict(q) {
     pred = q ? { q: q, value: null, trials: 0 } : null;
@@ -601,15 +606,19 @@
   // sheet shows only this when printing. The prediction is the notebook's own (plan.predict).
   var lastRotation = null;
 
+  function predictKind() {
+    return plan && plan.predict ? readKinds[plan.predict.read] || null : null;     // null until the readout has appeared
+  }
+
   function buildSheet() {
     var s = $('sheet');
     s.textContent = '';
     if (!plan) return;
     s.appendChild(el('h1', null, plan.title));
     if (plan.summary) s.appendChild(el('p', null, plan.summary));
-    list(s, TEXT.sheetNeed, plan.setup, true);
+    list(s, TEXT.sheetSetup, plan.setup, true);
     list(s, TEXT.sheetDo, plan.steps, true);
-    if (plan.honesty) { s.appendChild(el('h3', null, TEXT.sheetLook)); s.appendChild(el('p', null, plan.honesty)); }
+    if (plan.honesty) { s.appendChild(el('h3', null, TEXT.sheetHonesty)); s.appendChild(el('p', null, plan.honesty)); }
     if (plan.explanation) { s.appendChild(el('h3', null, TEXT.sheetScience)); s.appendChild(el('p', null, plan.explanation)); }
     list(s, TEXT.sheetThink, plan.questions, false);
     list(s, TEXT.sheetPitfalls, plan.pitfalls, false);
@@ -617,7 +626,8 @@
       s.appendChild(el('h3', null, TEXT.sheetPredict));
       s.appendChild(el('p', null, plan.predict.ask));
       s.appendChild(el('p', 'blank', TEXT.sheetMine(plan.predict.unit)));
-      s.appendChild(el('p', 'blank', TEXT.sheetMeasured(plan.predict.unit)));
+      var kind = predictKind();         // only a measured or calculated number came from the board
+      s.appendChild(el('p', 'blank', (kind === 'measured' || kind === 'calculated' ? TEXT.sheetMeasured : kind ? TEXT.sheetShown : TEXT.sheetReadout)(plan.predict.unit)));
       s.appendChild(el('p', 'blank', TEXT.sheetWhy));
     }
     if (lastRotation) {
@@ -664,7 +674,7 @@
     eng.load(p);
     sim.knob = 0;
     if (board.last) board.knob0 = board.last.knob;
-    chart.series = {}; chart.order = []; readKey = ''; $('reads').textContent = '';
+    lastReads = []; readKinds = {}; chart.series = {}; chart.order = []; readKey = ''; $('reads').textContent = '';
     renderPlan(p, source);
     setupPredict(p.predict);
     $('print').disabled = false;

@@ -1602,6 +1602,26 @@ def test_rotation_every_group_measures_once_and_no_more_than_the_boards():
         and c.eval("LabClassroom.groupCount(8, 0)") == 0
 
 
+def test_sheet_headings_say_what_the_text_is_and_the_blank_says_where_the_number_comes_from():
+    c, pump, load = _page()
+    load("titration")
+    c.eval("frames(3)")
+    sheet = c.eval("allText(els.sheet)")
+    plan = presets.BY_ID["titration"]
+    assert "What to look for" not in sheet and "What you need" not in sheet      # neither heading fits its text
+    assert "Real or simulated" in sheet and sheet.index("Real or simulated") < sheet.index(plan["honesty"][:30])
+    assert "Setting up the board" in sheet and sheet.index("Setting up the board") < sheet.index(plan["setup"][0])
+    assert "The page shows (mL)" in sheet and "The board measured" not in sheet   # a simulated readout
+    for pid in presets.PREDICT:                       # the wording follows the readout's own kind
+        load(pid)
+        c.eval("frames(3)")
+        kind = kinds_seen(presets.BY_ID[pid], 5)[presets.PREDICT[pid]["read"]].pop()   # the engine's own tag
+        sheet = c.eval("allText(els.sheet)")
+        # never claims more than the engine's tag: the board only for measured and calculated numbers
+        assert "The board measured" not in sheet or kind in ("measured", "calculated"), pid
+        assert "The page shows" not in sheet or kind not in ("measured", "calculated"), pid
+
+
 def test_page_prints_a_sheet_with_pitfalls_the_prediction_and_the_rotation():
     c, pump, load = _page()
     load("induction")
