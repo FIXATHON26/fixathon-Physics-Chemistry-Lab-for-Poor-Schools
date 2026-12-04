@@ -833,6 +833,9 @@ PRESETS = [
 
 BY_ID = {p["id"]: p for p in PRESETS}
 
+# Shown first on the page: the experiments a blackboard explains worst, made with the most care.
+FEATURED = ["induction", "lens", "titration"]
+
 # What a student's hands do in each experiment: shown under its title in the page's list.
 HANDS = {
     "flame_test": "press, blow", "magnet": "two boards: walk together", "third_law": "push at a wall",

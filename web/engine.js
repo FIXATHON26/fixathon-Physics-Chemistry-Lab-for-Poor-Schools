@@ -403,6 +403,7 @@
   // and each knob click adds a measured amount. Titrant lands in one spot, where the indicator
   // flashes its colour until a swirl (a shake) mixes it in; near the endpoint that colour stays.
   var DROP_ML = 0.05;                                 // one drop from a burette
+  var BURETTE_ML = 50;
   function titrationPh(p, v) {
     var nA = p.analyte_molar * p.analyte_ml, nT = p.titrant_molar * v, total = p.analyte_ml + v;
     var excess = (nA - nT) / total, ph;               // mol/L of analyte left (negative: titrant in excess)
@@ -416,7 +417,7 @@
     var p = F.p, st = F.st, I = F.I, O = F.O;
     if (st.zero == null || I.press[3]) {
       st.zero = I.knob; st.max = 0; st.tilted = 0; st.drops = 0; st.dropAcc = 0; st.local = 0;
-      st.done = false; st.lastAdd = -1e9; st.judged = false; st.hist = [[0, titrationPh(p, 0)]];
+      st.done = false; st.lastAdd = -1e9; st.judged = false; st.verdict = null; st.hist = [[0, titrationPh(p, 0)]];
     }
     // a swirl: hold the shake level for a moment, it passes through rest twice a cycle
     st.swirl = Math.max(clamp((I.adev - 0.15) / 0.6, 0, 1), (st.swirl || 0) * Math.exp(-F.dt * 5));
@@ -424,10 +425,13 @@
     if (p.tilt_ml_per_s > 0 && st.swirl < 0.05) {
       var k = clamp((I.tilt - 20) / 60, 0, 1);
       flow = p.tilt_ml_per_s * k * k;                 // square: a slight tilt gives single drops
+      flow = Math.min(flow, Math.max(0, BURETTE_ML - before) / F.dt);
       st.tilted += flow * F.dt;
     }
-    st.max = Math.max(st.max, I.knob - st.zero);      // a burette cannot take titrant back
+    // a burette cannot take titrant back, and holds 50 mL
+    st.max = clamp(I.knob - st.zero, st.max, Math.max(st.max, Math.floor((BURETTE_ML - st.tilted) / p.ml_per_click)));
     var v = st.max * p.ml_per_click + st.tilted, added = v - before;
+    if (v >= BURETTE_ML - 1e-9 && I.tilt > 20) F.say('The burette is empty: press the knob to refill', 2);
     if (added > 0) {
       st.lastAdd = F.t;
       st.dropAcc += added;
@@ -1114,7 +1118,7 @@
         var a2 = COIL_CM * COIL_CM;
         rate = 3 * dcm * a2 * Math.sqrt(a2) / Math.pow(dcm * dcm + a2, 2.5) * speed;   // d(phi)/dt
       }
-      cur = 10 * st.pole * turns * rate * p.sensitivity; // mA; + = the near face becomes the same pole: it repels
+      cur = 10 * st.pole * turns * rate * p.sensitivity; // mA; + = the coil's near face becomes N
     } else if (p.motion === 'spin') {
       // A generator: the magnet turns beside the coil; the flux goes as cos(angle), the current as sin.
       var w = I.gyro < 3 ? 0 : I.gyro;                  // deg/s, either way round
@@ -1122,7 +1126,7 @@
       var th = st.ang * Math.PI / 180;
       phi = Math.cos(th);
       rate = -Math.sin(th) * w * Math.PI / 180;
-      cur = -st.pole * turns * rate * 0.1 * p.sensitivity;
+      cur = st.pole * turns * rate * 0.1 * p.sensitivity;
       speed = w / 360;
     } else {
       st.v = lerp(st.v || 0, I.adev, 0.3);
@@ -1131,8 +1135,10 @@
     }
     // Square root: the current spans a hundredfold between far and near, and both must be felt.
     var k = clamp(Math.sqrt(Math.abs(cur) / 200), 0, 1);
-    // The light runs round the edge the way the current goes; red when the coil's near face is N.
-    var face = cur === 0 ? 0 : (cur > 0 ? st.pole : -st.pole);   // +1 N, -1 S
+    // Lenz: while the flux of the magnet's facing pole grows, the coil's near face becomes that pole
+    // (it repels); while it shrinks, the opposite pole (it attracts). +1 N, -1 S, 0 none.
+    // The light runs round the edge the way the current goes; red when the near face is N.
+    var face = p.motion === 'shake' || cur === 0 ? 0 : (cur > 0 ? 1 : -1);
     var col = p.motion === 'shake' ? [255, 200, 0] : face > 0 ? [255, 40, 40] : [40, 90, 255];
     if (cur !== 0) {
       st.chase += (cur > 0 ? 1 : -1) * F.dt * (1 + 10 * k);
@@ -1145,7 +1151,9 @@
     O.add(4, st.pole > 0 ? [120, 0, 0] : [0, 20, 120], 0.6);   // the magnet's pole, always
     if (k > 0.02) O.buzz(0.15 + 0.75 * k);              // Lenz: the coil pushes back, either way
     if (p.sound && k > 0.02) O.sing(200 + 600 * k, 0.15 + 0.3 * k);
-    st.turns = turns; st.phi = phi * turns; st.rate = rate * turns; st.cur = cur; st.face = face; st.speed = speed;
+    // signed: flux of N toward the coil counts +
+    st.turns = turns; st.phi = st.pole * phi * turns; st.rate = st.pole * rate * turns;
+    st.cur = cur; st.face = face; st.speed = speed;
     st.hist.push([F.t, st.phi, cur]);
     while (st.hist.length && st.hist[0][0] < F.t - 8) st.hist.shift();
     var faceTxt = face > 0 ? 'N' : face < 0 ? 'S' : 'none';

@@ -191,59 +191,306 @@
   };
 
   // ---------------------------------------------------------------- induction
+  // The board is a bar magnet beside a coil (the book). Colours: yellow = magnetic field and flux,
+  // green = current, red = N, blue = S, orange = the coil's force on the magnet.
+  // The field is that of a small magnet at the board's centre. A line of it is r = (a / c) sin^2(angle
+  // from the magnet's axis), where c is the flux of one turn of radius a that the line encloses, so the
+  // lines through the coil are exactly those with c below the engine's flux per turn,
+  // (a^2 / (d^2 + a^2))^1.5. Twelve lines a side, c = 1/24, 3/24 ... 23/24: the count is the flux.
+  var IND_N = '#ff4d4d', IND_S = '#4d8dff', IND_CUR = '#5ee08a', IND_FORCE = '#ff9f43', IND_CU = '#d98f4e';
+  var IND_LINES = 12;
+
+  function indTag(g, str, x, y, size, color, align, bold) {      // text on a dark patch, readable over field lines
+    var w = String(str).length * size * (bold ? 0.56 : 0.52) + 10;
+    var x0 = align === 'center' ? x - w / 2 : align === 'right' ? x - w + 5 : x - 5;
+    g.fillStyle = 'rgba(16,20,26,0.82)'; g.fillRect(x0, y - size * 0.75, w, size * 1.5);
+    U.text(g, str, x, y, size, color, align, bold);
+  }
+  function indHead(g, x, y, ang, size, color) {
+    g.fillStyle = color; g.beginPath();
+    g.moveTo(x + Math.cos(ang) * size, y + Math.sin(ang) * size);
+    g.lineTo(x + Math.cos(ang + 2.5) * size, y + Math.sin(ang + 2.5) * size);
+    g.lineTo(x + Math.cos(ang - 2.5) * size, y + Math.sin(ang - 2.5) * size);
+    g.closePath(); g.fill();
+  }
+  // One field line: [x, y, along, across] points, from the N end (angle 0) round to the S end (angle pi).
+  function indLine(xm, ym, aN, L, half) {
+    var pts = [], n = 280, ca = Math.cos(aN), sa = Math.sin(aN), i;
+    for (i = 1; i < n; i++) {
+      var th = Math.PI * i / n, sn = Math.sin(th), r = L * sn * sn, al = r * Math.cos(th), pe = half * r * sn;
+      pts.push([xm + al * ca - pe * sa, ym + al * sa + pe * ca, al, pe]);
+    }
+    return pts;
+  }
+  function indStroke(g, pts, color, w, ok) {
+    var pen = false, i;
+    g.strokeStyle = color; g.lineWidth = w; g.beginPath();
+    for (i = 0; i < pts.length; i++) {
+      if (!ok(pts[i])) { pen = false; continue; }
+      if (pen) g.lineTo(pts[i][0], pts[i][1]); else { g.moveTo(pts[i][0], pts[i][1]); pen = true; }
+    }
+    g.stroke();
+  }
+  // An arrowhead on a line where it crosses x = xa near the axis, pointing the way the field goes.
+  function indHeadAt(g, pts, xa, ym, near, ok, color, size) {
+    for (var i = 1; i < pts.length; i++) {
+      var a = pts[i - 1], b = pts[i];
+      if ((a[0] - xa) * (b[0] - xa) <= 0 && a[0] !== b[0] && Math.abs(b[1] - ym) < near && ok(b)) {
+        indHead(g, b[0], b[1], Math.atan2(b[1] - a[1], b[0] - a[0]), size, color);
+        return;
+      }
+    }
+  }
+  // The magnet: N half red, S half blue, the board's live lights in the middle; letters stay upright.
+  function indMagnet(g, x, y, aN, hl, hw, O, alpha) {
+    g.save();
+    g.globalAlpha = alpha;
+    g.translate(x, y); g.rotate(aN);
+    g.fillStyle = '#1d2530'; g.fillRect(-hl, -hw, 2 * hl, 2 * hw);
+    g.fillStyle = IND_N; g.fillRect(hw, -hw, hl - hw, 2 * hw);
+    g.fillStyle = IND_S; g.fillRect(-hl, -hw, hl - hw, 2 * hw);
+    g.strokeStyle = '#e8ecf1'; g.lineWidth = 2; g.strokeRect(-hl, -hw, 2 * hl, 2 * hw);
+    U.board(g, 0, 0, 2 * hw - 4, 0, O);
+    g.restore();
+    g.save(); g.globalAlpha = alpha;
+    var m = (hl + hw) / 2;
+    U.text(g, 'N', x + Math.cos(aN) * m, y + Math.sin(aN) * m, 17, '#ffffff', 'center', true);
+    U.text(g, 'S', x - Math.cos(aN) * m, y - Math.sin(aN) * m, 17, '#ffffff', 'center', true);
+    g.restore();
+  }
+  // Half of each loop of the coil: the back halves go behind the magnet, the front halves over it.
+  function indLoops(g, xs, y, rx, ry, front) {
+    g.strokeStyle = IND_CU; g.lineWidth = 3;
+    for (var i = 0; i < xs.length; i++) {
+      g.beginPath();
+      g.ellipse(xs[i], y, rx, ry, 0, front ? -Math.PI / 2 : Math.PI / 2, front ? Math.PI / 2 : 1.5 * Math.PI);
+      g.stroke();
+    }
+  }
+  function indGalvanometer(g, x0, y0, w, h, cur) {
+    var cx = x0 + w / 2, cy = y0 + h - 34, r = 84, span = 1.2, i;
+    var frac = cur === 0 ? 0 : (cur > 0 ? 1 : -1) * U.clamp(Math.sqrt(Math.abs(cur) / 200), 0, 1);
+    box(g, x0, y0, w, h, '#1a2029', GLASS, 2);
+    U.text(g, 'GALVANOMETER', x0 + 10, y0 + 13, 11, DIM, 'left', true);
+    g.strokeStyle = GLASS; g.lineWidth = 3;
+    g.beginPath(); g.arc(cx, cy, r, -Math.PI / 2 - span, -Math.PI / 2 + span); g.stroke();
+    for (i = -4; i <= 4; i++) {
+      var a = -Math.PI / 2 + span * i / 4, in1 = i === 0 ? 0.72 : i % 2 ? 0.9 : 0.82;
+      U.line(g, cx + Math.cos(a) * r * in1, cy + Math.sin(a) * r * in1, cx + Math.cos(a) * r, cy + Math.sin(a) * r, i === 0 ? INK : DIM, i === 0 ? 3 : 2);
+    }
+    U.text(g, '−', cx + Math.cos(-Math.PI / 2 - span) * (r + 14), cy + Math.sin(-Math.PI / 2 - span) * (r + 14), 22, INK, 'center', true);
+    U.text(g, '+', cx + Math.cos(-Math.PI / 2 + span) * (r + 14), cy + Math.sin(-Math.PI / 2 + span) * (r + 14), 22, INK, 'center', true);
+    var n = -Math.PI / 2 + frac * span, col = cur === 0 ? DIM : IND_CUR;
+    U.line(g, cx, cy, cx + Math.cos(n) * r * 0.93, cy + Math.sin(n) * r * 0.93, col, 4);
+    circle(g, cx, cy, 7, col, null);
+    var mA = Math.abs(cur) < 10 ? fmt(cur, 1) : fmt(cur, 0);
+    U.text(g, (cur > 0 ? '+' : '') + mA + ' mA', cx, y0 + h - 13, 17, cur === 0 ? DIM : IND_CUR, 'center', true);
+  }
+  // Flux and current against the same time axis, last 8 s: the current is the slope of the flux.
+  function indGraph(g, x0, y0, x1, y1, hist, turns, sym) {
+    var lx = x0, px0 = x0 + 66, pw = x1 - px0, SPAN = 8, i;
+    var tNow = hist.length ? num(hist[hist.length - 1][0], 0) : 0;
+    var fmax = (sym ? 1 : 0.1) * Math.max(turns, 1), cmax = 20;
+    for (i = 0; i < hist.length; i++) {
+      fmax = Math.max(fmax, Math.abs(num(hist[i][1], 0)));
+      cmax = Math.max(cmax, Math.abs(num(hist[i][2], 0)));
+      if (num(hist[i][1], 0) < 0) sym = true;
+    }
+    U.text(g, 'current = how fast the flux changes', lx, y0 + 7, 14, INK, 'left', true);
+    var fy0 = y0 + 22, fh = 50, cy0 = fy0 + fh + 10, ch = y1 - cy0;
+    box(g, px0, fy0, pw, fh, '#161b23', null);
+    box(g, px0, cy0, pw, ch, '#161b23', null);
+    U.text(g, 'flux', lx, fy0 + fh / 2, 16, ACCENT, 'left', true);
+    U.text(g, 'current', lx, cy0 + ch / 2, 16, IND_CUR, 'left', true);
+    var fz = sym ? fy0 + fh / 2 : fy0 + fh - 3, fs = sym ? fh / 2 - 4 : fh - 7;
+    var cz = cy0 + ch / 2, cs = ch / 2 - 4;
+    U.line(g, px0, fz, x1, fz, LINE, 1.5);
+    U.line(g, px0, cz, x1, cz, LINE, 1.5);
+    U.text(g, '0', px0 - 6, cz, 11, DIM, 'right');
+    function plot(col, zero, scale, idx, color) {
+      g.strokeStyle = color; g.lineWidth = 3; g.beginPath();
+      var pen = false;
+      for (var j = 0; j < hist.length; j++) {
+        var age = tNow - num(hist[j][0], 0);
+        if (age > SPAN || age < 0) continue;
+        var x = x1 - age / SPAN * pw, y = zero - U.clamp(num(hist[j][idx], 0) / scale, -1, 1) * col;
+        if (pen) g.lineTo(x, y); else { g.moveTo(x, y); pen = true; }
+      }
+      g.stroke();
+    }
+    plot(fs, fz, fmax, 1, ACCENT);
+    plot(cs, cz, cmax, 2, IND_CUR);
+    U.text(g, 'now', x1, y1 + 8, 11, DIM, 'right');
+    U.text(g, '8 s ago', px0, y1 + 8, 11, DIM, 'left');
+  }
+
   K.induction = function (g, W, H, s, t, O) {
-    var p = s.p, I = s.I, i;
-    var turns = rdv(O, 'Coil turns', num(p.turns, 100));
-    var cur = rdv(O, 'Induced current', 0);
-    var cx = 190, cy = 125, bx, by = cy, ang = 0, note = '';
-    if (p.motion === 'distance') {
-      var d = I.dist == null ? null : U.clamp(I.dist, 30, 600);
-      bx = d == null ? 600 : 270 + (d - 30) * (330 / 570);
-      note = d == null ? 'nothing in front of the board' : 'distance ' + fmt(I.dist / 10, 0) + ' cm';
-    } else if (p.motion === 'spin') {
-      bx = 420; ang = t * U.clamp(num(I.gyro, 0), 0, 720) * Math.PI / 180 * 0.5; note = 'spin it';
-    } else {
-      bx = 420 + U.clamp(num(I.ax, 0) * 30, -50, 50); by = cy + U.clamp(num(I.ay, 0) * 20, -30, 30); note = 'shake it';
+    var p = s.p || {}, st = s.st || {}, i, k, h;
+    var mode = p.motion === 'spin' ? 'spin' : p.motion === 'shake' ? 'shake' : 'distance';
+    var turns = Math.max(0, num(st.turns, num(p.turns, 100)));
+    var pole = st.pole === -1 ? -1 : 1, cur = num(st.cur, 0), speed = num(st.speed, 0);
+    var rate = num(st.rate, 0), hist = st.hist || [];
+    // The pole the coil's near face becomes (Lenz), as the engine works it out: +1 N, -1 S, 0 none.
+    var face = st.face === 1 ? 1 : st.face === -1 ? -1 : 0;
+    var dmm = typeof st.d === 'number' && isFinite(st.d) ? st.d : null;
+    var mag = U.clamp(Math.sqrt(Math.abs(cur) / 200), 0, 1);       // as on the board: lights, buzz
+    var AX = 120, XC = 190, R = 44, PXCM = R / 4, HL = 42, HW = 15, TOP = 4, BOT = 232;
+
+    // where the magnet is, and which way its N end points
+    var xm, aN = pole > 0 ? Math.PI : 0, fade = 1, dcm = null;
+    if (mode === 'distance') {
+      dcm = dmm == null ? null : dmm / 10;
+      xm = dcm == null ? W - HL - 10 : U.clamp(XC + dcm * PXCM, XC, W - HL - 10);
+      if (dcm == null) fade = 0.35;
+    } else if (mode === 'spin') {
+      xm = XC + 70;
+      aN += num(st.ang, 0) * Math.PI / 180;
+    } else xm = XC + 150 + 7 * mag * Math.sin(t * 40);
+    var D = (xm - XC) / PXCM;                                      // cm, magnet centre to the coil
+    var perTurn = mode === 'distance' ? (dcm == null ? 0 : Math.pow(16 / (dcm * dcm + 16), 1.5)) : Math.pow(16 / (D * D + 16), 1.5);
+
+    // the coil: more loops for more turns
+    var nl = U.clamp(Math.round(turns / 25), 2, 16), sp = 6, xs = [];
+    for (i = 0; i < nl; i++) xs.push(XC - i * sp);
+    var xl = xs[nl - 1];
+
+    // field lines, and which of them pass through the coil
+    var inMag = function (q) { return Math.abs(q[2]) < HL + 1 && Math.abs(q[3]) < HW + 1; };
+    var vis = function (q) { return !inMag(q) && q[0] >= 0 && q[0] <= W && q[1] >= TOP && q[1] <= BOT; };
+    // Spinning, the engine's flux per turn goes up to 1 (as if touching), so the lines are drawn larger to
+    // match: all of them go through when the N end points at the coil. Two small loops are only for looks.
+    var lines = [], through = 0, scale = mode === 'spin' ? Math.pow(Math.pow(xm - XC, 2) + R * R, 1.5) / (R * R) : R;
+    var cs = [], nlines = mode === 'spin' ? 8 : IND_LINES;
+    for (k = 0; k < nlines; k++) cs.push((k + 0.5) / nlines);
+    if (mode === 'spin') cs.push(scale / 54, scale / 66);
+    for (k = 0; k < cs.length; k++) {
+      var c = cs[k];
+      for (h = -1; h <= 1; h += 2) {
+        var pts = indLine(xm, AX, aN, scale / c, h), thr;
+        if (mode === 'spin') {                                     // turned: count where it really crosses
+          var net = 0;
+          for (i = 1; i < pts.length; i++) {
+            var a0 = pts[i - 1], b0 = pts[i];
+            if ((a0[0] - XC) * (b0[0] - XC) < 0) {
+              var yc = a0[1] + (b0[1] - a0[1]) * (XC - a0[0]) / (b0[0] - a0[0]);
+              if (Math.abs(yc - AX) < R) net += b0[0] < a0[0] ? 1 : -1;
+            }
+          }
+          thr = net !== 0;
+        } else thr = c < perTurn;
+        if (thr) through++;
+        lines.push({ pts: pts, thr: thr });
+      }
     }
-    // coil: loops drawn from the number of turns
-    var nl = U.clamp(Math.round(turns / 25) + 2, 3, 14), cl = 20 + nl * 8;
-    U.text(g, 'COIL', cx, cy - 78, 12, DIM, 'center', true);
-    for (i = 0; i < nl; i++) {
-      var xx = cx - cl / 2 + i * cl / (nl - 1);
-      g.strokeStyle = '#d98f4e'; g.lineWidth = 3;
-      g.beginPath(); g.ellipse(xx, cy, 9, 44, 0, 0, TAU); g.stroke();
+    g.save(); g.globalAlpha = fade;
+    for (i = 0; i < lines.length; i++) {
+      if (lines[i].thr) continue;
+      indStroke(g, lines[i].pts, '#46505f', 1.5, vis);
+      var mid = lines[i].pts[Math.floor(lines[i].pts.length / 2)];
+      if (vis(mid)) {
+        var nx = lines[i].pts[Math.floor(lines[i].pts.length / 2) + 1];
+        indHead(g, mid[0], mid[1], Math.atan2(nx[1] - mid[1], nx[0] - mid[0]), 6, '#5d6878');
+      }
     }
-    U.text(g, fmt(turns, 0) + ' turns', cx, cy + 66, 13, INK, 'center', true);
-    // wires to the galvanometer
-    var gx = 570, gy = 300;
+    g.restore();
+
+    // the leads to the galvanometer, then the coil's back halves, the lines through it, the magnet, the front halves
+    var GX = 14, GY = 240, GW = 226, GH = 138;
     g.strokeStyle = WIRE; g.lineWidth = 3;
-    g.beginPath(); g.moveTo(cx - cl / 2, cy + 44); g.lineTo(cx - cl / 2, 352); g.lineTo(gx + 60, 352); g.lineTo(gx + 60, gy + 30); g.stroke();
-    g.beginPath(); g.moveTo(cx + cl / 2, cy + 44); g.lineTo(cx + cl / 2, 338); g.lineTo(gx - 60, 338); g.lineTo(gx - 60, gy + 30); g.stroke();
-    // magnet = the board
-    U.board(g, bx, by, 70, ang, O);
-    U.text(g, 'MAGNET = BOARD', bx, by - 52, 12, DIM, 'center', true);
-    if (p.motion === 'distance') {
-      if (I.dist != null) {
-        var ex = bx - 35;
-        U.arrow(g, ex, by + 56, cx + cl / 2 + 14, by + 56, DIM, 2);
-        U.arrow(g, cx + cl / 2 + 14, by + 56, ex, by + 56, DIM, 2);
-        U.text(g, note, (ex + cx + cl / 2) / 2, by + 74, 12, DIM, 'center');
-      } else U.text(g, note, bx, by + 56, 12, DIM, 'center');
-      var sp = rdv(O, 'Approach speed', 0);
-      if (Math.abs(sp) > 0.5) U.arrow(g, bx, by + 90, bx - U.clamp(sp, -20, 20) * 3, by + 90, cur > 0 ? '#ff5252' : '#4d8dff', 3);
-    } else U.text(g, note, bx, by + 56, 12, DIM, 'center');
-    // galvanometer
-    var frac = U.clamp(cur / 100, -1, 1);
-    box(g, gx - 80, gy - 70, 160, 100, '#1d2530', GLASS, 2);
-    U.gauge(g, gx, gy, 55, frac, 'G', cur === 0 ? DIM : cur > 0 ? '#ff5252' : '#4d8dff');
-    U.text(g, 'GALVANOMETER', gx, gy - 82, 12, DIM, 'center', true);
-    U.text(g, fmt(cur, 1) + ' mA', gx - 92, gy - 20, 16, cur === 0 ? DIM : INK, 'right', true);
-    U.text(g, '+', gx + 62, gy - 12, 12, '#ff5252', 'center', true); U.text(g, '-', gx - 62, gy - 12, 12, '#4d8dff', 'center', true);
-    var verdict = p.motion === 'distance' ? (cur > 0 ? 'Moving in: current one way' : cur < 0 ? 'Moving out: current reverses' : 'Still: no current') :
-      (cur !== 0 ? 'Changing field: current flows' : 'Still: no current');
-    U.text(g, verdict, 360, 28, 16, cur === 0 ? DIM : ACCENT, 'center', true);
-    U.hint(g, W, H, p.motion === 'distance' ? 'Move the board toward the wall, then away: the needle swings both ways' :
-      p.motion === 'spin' ? 'Turn the board around: a generator makes current' : 'Shake the board: moving the magnet makes current');
+    g.beginPath(); g.moveTo(xl, AX + R); g.lineTo(xl, GY); g.stroke();
+    g.beginPath(); g.moveTo(xl, AX - R); g.lineTo(xl - 22, AX - R); g.lineTo(xl - 22, GY); g.stroke();
+    indLoops(g, xs, AX, 10, R, false);
+    for (i = 0; i < lines.length; i++) {
+      if (!lines[i].thr) continue;
+      indStroke(g, lines[i].pts, ACCENT, 3, vis);
+      indHeadAt(g, lines[i].pts, xl - 30, AX, R + 40, vis, ACCENT, 9);
+    }
+    indMagnet(g, xm, AX, aN, HL, HW, O, fade);
+    indLoops(g, xs, AX, 10, R, true);
+
+    // current round the coil: arrows running along the front of the loops (down when the near face is N)
+    if (face !== 0 && cur !== 0) {
+      var ph = (t * (0.4 + 1.2 * mag)) % 1, dn = face > 0 ? 1 : -1;
+      for (i = 0; i < nl; i += 3) {
+        for (var q = 0; q < 2; q++) {
+          var f = 0.15 + 0.7 * ((ph + q / 2) % 1), fi = -Math.PI / 2 + Math.PI * (dn > 0 ? f : 1 - f);
+          var ax = xs[i] + 10 * Math.cos(fi), ay = AX + R * Math.sin(fi);
+          indHead(g, ax, ay, Math.atan2(dn * R * Math.cos(fi), -dn * 10 * Math.sin(fi)), 9, IND_CUR);
+        }
+      }
+    }
+
+    // the pole the coil's near face becomes, with the way the current goes round as seen from the magnet
+    var bx = XC + 4, by = AX - R - 20, fcol = face > 0 ? IND_N : face < 0 ? IND_S : DIM;
+    circle(g, bx, by, 15, face ? fcol : '#1d2530', face ? null : LINE, 2);
+    if (face) U.text(g, face > 0 ? 'N' : 'S', bx, by + 1, 18, '#ffffff', 'center', true);
+    if (face) {                                                    // anticlockwise seen from the magnet = N
+      var r2 = 22, a1 = face > 0 ? 0.15 * Math.PI : -1.15 * Math.PI, a2 = face > 0 ? -1.15 * Math.PI : 0.15 * Math.PI;
+      g.strokeStyle = IND_CUR; g.lineWidth = 3; g.beginPath();
+      g.arc(bx, by, r2, a1, a2, face > 0); g.stroke();
+      indHead(g, bx + r2 * Math.cos(a2), by + r2 * Math.sin(a2), a2 + (face > 0 ? -Math.PI / 2 : Math.PI / 2), 8, IND_CUR);
+    }
+    indTag(g, fmt(turns, 0) + ' turns', XC - 32, by + 5, 14, INK, 'right', true);
+
+    // counts and verdict
+    indTag(g, 'lines through the coil: ' + through, 12, 20, 17, ACCENT, 'left', true);
+    var phiNow = num(st.phi, 0);
+    indTag(g, 'flux ' + fmt(phiNow, Math.abs(phiNow) < 10 ? 1 : 0) + ' units', 12, 41, 13, DIM, 'left');
+    var verdict, vcol = cur === 0 ? INK : IND_CUR;
+    if (mode === 'distance') {
+      verdict = dcm == null ? 'No reading: point the board at the coil' : face && pole * rate > 0 ? 'More flux: current flows' :
+        face && pole * rate < 0 ? 'Less flux: current reverses' : perTurn > 0.12 ? 'Still: lots of flux, NO current' : 'Still: no change, no current';
+      if (dcm == null) vcol = DIM;
+    } else if (mode === 'spin') verdict = cur !== 0 ? 'Turning: the current reverses twice a turn' : speed > 0 ? 'Turning' : 'Not turning: no current';
+    else verdict = cur !== 0 ? 'Shaking: current flows' : 'Still: no current';
+    indTag(g, verdict, W - 12, 20, 18, vcol, 'right', true);
+
+    if (mode === 'distance' && dcm != null) {
+      // how far, the way it moves, and the coil's push or pull on it (Lenz)
+      var dy = AX + R + 26;
+      U.line(g, XC, dy - 8, XC, dy + 8, DIM, 2); U.line(g, xm, dy - 8, xm, dy + 8, DIM, 2);
+      if (xm - XC > 16) { U.arrow(g, (XC + xm) / 2, dy, XC + 1, dy, DIM, 2); U.arrow(g, (XC + xm) / 2, dy, xm - 1, dy, DIM, 2); }
+      indTag(g, fmt(dcm, dcm < 10 ? 1 : 0) + ' cm', U.clamp((XC + xm) / 2, XC + 30, W - 40), dy + 16, 15, INK, 'center', true);
+      var lx = U.clamp(xm, XC + 90, W - 70);
+      if (speed !== 0) {
+        var len = U.clamp(Math.abs(speed) * 2.5, 24, 70), sx = speed > 0 ? -1 : 1;
+        U.arrow(g, xm - sx * len / 2, AX - HW - 16, xm + sx * len / 2, AX - HW - 16, INK, 4);
+        indTag(g, speed > 0 ? 'moving in' : 'moving out', lx, AX - HW - 34, 14, INK, 'center', true);
+      }
+      if (cur !== 0 && face !== 0) {
+        var rep = face === pole, fl = 30 + 40 * mag, fx = rep ? 1 : -1;
+        U.arrow(g, xm - fx * fl / 2, AX + HW + 16, xm + fx * fl / 2, AX + HW + 16, IND_FORCE, 5);
+        indTag(g, rep ? 'coil pushes back' : 'coil pulls back', lx, AX + HW + 34, 14, IND_FORCE, 'center', true);
+      }
+    } else if (mode === 'distance') {
+      indTag(g, 'out of range', xm, AX + HW + 20, 14, DIM, 'center', true);
+    } else if (mode === 'spin') {
+      // the way it turns, and how fast
+      U.text(g, fmt(speed, 1) + ' turns/s', 560, 92, 24, speed > 0 ? INK : DIM, 'center', true);
+      if (speed > 0) {
+        g.strokeStyle = INK; g.lineWidth = 3; g.beginPath(); g.arc(xm, AX, HL + 12, -0.35 * Math.PI, 0.25 * Math.PI); g.stroke();
+        indHead(g, xm + (HL + 12) * Math.cos(0.25 * Math.PI), AX + (HL + 12) * Math.sin(0.25 * Math.PI), 0.75 * Math.PI, 9, INK);
+        U.text(g, 'flux up, down, up...', 560, 124, 14, ACCENT, 'center', true);
+        U.text(g, 'current +, −, +...', 560, 146, 14, IND_CUR, 'center', true);
+      }
+    } else {
+      U.text(g, 'shaking ' + fmt(speed, 2) + ' g', 590, 100, 20, INK, 'center', true);
+    }
+
+    indGalvanometer(g, GX, GY, GW, GH, cur);
+    indGraph(g, 256, GY, W - 12, GY + 126, hist, turns, mode === 'spin');
+
+    var hint;
+    if (mode === 'distance') {
+      hint = dcm == null ? 'Point the board\'s distance sensor at the book: the book is the coil' :
+        face && rate > 0 ? 'Now pull it out: watch the needle and the coil\'s pole flip' :
+        face && rate < 0 ? 'Press button 1 to turn the magnet round, push in again. Knob: more turns' :
+        perTurn > 0.12 ? 'Held still: no current, however close. Now pull it out quickly' :
+        'Push the magnet toward the coil: slowly, then quickly';
+    } else if (mode === 'spin') {
+      hint = speed > 0 ? 'Spin faster: bigger, closer peaks. Knob: more turns' : 'Lay the board flat and spin it, about one turn a second';
+    } else hint = cur !== 0 ? 'Shake harder or add turns with the knob: more current' : 'Shake the board: a moving magnet makes current';
+    U.hint(g, W, H, hint);
   };
 
   // ------------------------------------------------------------- electromagnet

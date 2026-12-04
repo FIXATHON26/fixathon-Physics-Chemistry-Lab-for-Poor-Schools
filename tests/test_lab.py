@@ -208,6 +208,12 @@ def test_titration_by_tilting_the_burette_drops_swirl_and_a_verdict():
     patchy = run(one("titration"), 4, script % ("t < 2 ? 60 : 0", "t > 2.5"))["frames"]
     assert at(patchy, 1.9)["grid"][4][0] > at(patchy, 1.9)["grid"][4][1] + 40      # pink spot (phenolphthalein in base)
     assert max(at(patchy, 3.9)["grid"][4]) - min(at(patchy, 3.9)["grid"][4]) < 30   # swirled: colourless again
+    # 50 mL is all the burette holds; a knob press refills it and clears the verdict.
+    empty = run(one("titration"), 45, script % ("80", "false"))["frames"]
+    assert abs(val(empty[-1], "Titrant added") - 50) < 1e-6
+    refill = script.replace("presses: [0, 0, 0]", "presses: [0, 0, t > 46 ? 1 : 0]")
+    again = run(one("titration"), 47, refill % ("t < 39 ? 80 : 0", "false"))["frames"]
+    assert val(at(again, 45), "Result") and val(again[-1], "Result") is None and val(again[-1], "Titrant added") == 0
     # A burette cannot take titrant back, and the knob still adds measured amounts.
     knob = "function (t) { return {az: 1, knob: t < 2 ? Math.floor(t * 5) : 0, presses: [0, 0, 0]}; }"
     k = run(one("titration"), 3, knob)["frames"]
@@ -347,6 +353,9 @@ def test_induction_current_is_turns_times_the_change_of_flux():
     # Turn the magnet round (button 1): the current reverses.
     flipped = run(one("induction"), 10, move % (0, "t > 1 ? 1 : 0"))["frames"]
     assert abs(cur(flipped, 3.5) + cur(f, 3.5)) < 1e-6 and val(at(flipped, 3.5), "Magnet pole toward the coil") == "S"
+    # Lenz with S toward the coil: pushing in, the near face becomes S and repels; pulling out, N and attracts.
+    assert val(at(flipped, 3.5), "Coil's near face").startswith("S: pushes") and val(at(flipped, 7.5), "Coil's near face").startswith("N: pulls")
+    assert val(at(flipped, 5.5), "Flux through the coil") < 0                     # S flux counts negative
     # More turns, more current: as a parameter, and from the knob (50 turns a click).
     more = run(one("induction", turns=300), 10, move % (0, "0"))["frames"]
     assert abs(cur(more, 3.5) / cur(f, 3.5) - 3) < 0.01
@@ -354,6 +363,33 @@ def test_induction_current_is_turns_times_the_change_of_flux():
     assert val(at(knob, 3.5), "Coil turns") == 300 and abs(cur(knob, 3.5) / cur(f, 3.5) - 3) < 0.01
     assert run(one("induction", sound=False), 10, move % (0, "0"))["tones"] == 0
 
+
+
+def test_the_three_featured_experiments_keep_the_state_their_drawings_read():
+    """web/scenes-*.js draw from the engine's state: every field they read must be there and finite."""
+    c = _scenes()
+    cases = {
+        "induction": ("function (t) { var d = t < 2 ? 400 : 400 - 100 * (t - 2); return {az: 1, dist: d, presses: [t > 1 ? 1 : 0, 0, 0]}; }",
+                      ["pole", "turns", "phi", "rate", "cur", "face", "speed", "hist", "d"]),
+        "generator": ("function (t) { return {az: 1, gz: 360, presses: [0, 0, 0]}; }",
+                      ["pole", "turns", "phi", "rate", "cur", "face", "speed", "hist", "ang"]),
+        "lens": ("function (t) { return {az: 1, dist: 150 + 10 * t, presses: [0, 0, 0]}; }",
+                 ["u", "v", "m", "sharp", "blur", "screenGap", "canFocus", "focusAt"]),
+        "titration": ("function (t) { var a = 70 * Math.PI / 180; return {ay: Math.sin(a), az: Math.cos(a), presses: [0, 0, 0]}; }",
+                      ["v", "ph", "veq", "hist", "local", "swirl", "flow", "drops", "ions", "done"]),
+    }
+    c.eval("""function stateOf(planJson, secs, scriptSrc) {
+      var eng = LabEngine.create(CATALOG), script = eval('(' + scriptSrc + ')'), O;
+      eng.load(JSON.parse(planJson));
+      for (var t = 0; t < secs; t += 1 / 30) O = eng.tick(script(t), t);
+      return JSON.stringify(O.scene.st, function (k, v) { return typeof v === 'number' && !isFinite(v) ? 'NOT FINITE' : v; });
+    }""")
+    for pid, (script, fields) in cases.items():
+        st = json.loads(c.eval("stateOf")(json.dumps(server.normalize_plan(presets.BY_ID[pid])), 3.5, script))
+        missing = [k for k in fields if k not in st or st[k] is None or st[k] == "NOT FINITE"]
+        assert not missing, (pid, missing)
+    st = json.loads(c.eval("stateOf")(json.dumps(server.normalize_plan(presets.BY_ID["induction"])), 3.5, cases["induction"][0]))
+    assert st["pole"] == -1 and st["cur"] < 0 and st["face"] == -1 and st["phi"] < 0     # S pushed in: S face, repels
 
 def test_induction_ignores_a_reading_that_appears_or_jumps():
     # Nothing in view, then a wall at 30 cm, gone, back, a jump to 2 m and back: nothing has moved.
@@ -375,6 +411,11 @@ def test_induction_a_spinning_magnet_makes_alternating_current():
     peak = 100 * 2 * math.pi * 0.1                                                  # turns x omega x 0.1
     assert abs(max(currents) - peak) / peak < 0.05 and abs(min(currents) + peak) / peak < 0.05
     flips = sum(1 for a, b in zip(currents, currents[1:]) if (a > 0) != (b > 0))
+    # Lenz at every instant: the near face is N exactly while the N flux through the coil is growing.
+    for x in f:
+        if x["t"] > 1.2 and abs(val(x, "Induced current (simulated)")) > 5:
+            assert (val(x, "Induced current (simulated)") > 0) == (x["plots"]["Flux"] - prev > 0)
+        prev = x["plots"].get("Flux", 0)
     assert 6 <= flips <= 9                                                           # two reversals a turn, ~3.8 turns
     shake = "function (t) { return {az: t < 2 ? 1 : 1.5, presses: [0, 0, 0]}; }"
     f = run(one("induction", motion="shake"), 4, shake)["frames"]
@@ -739,7 +780,8 @@ def _page():
     c.eval((LAB / "web" / "engine.js").read_text())
     c.eval("var IDS = " + json.dumps(ids))
     c.eval(FAKE_PAGE)
-    chips = [{"id": p["id"], "title": p["title"], "subject": p["subject"]} for p in presets.PRESETS]
+    chips = [{"id": p["id"], "title": p["title"], "subject": p["subject"], "featured": p["id"] in presets.FEATURED}
+             for p in presets.PRESETS]
     resp = {"/api/catalog": {"catalog": catalog.CATALOG, "presets": chips}}
     for p in presets.PRESETS:
         resp["/api/preset/" + p["id"]] = {"plan": server.normalize_plan(p), "source": "preset"}
@@ -764,6 +806,7 @@ def test_page_script_starts_and_runs_every_preset():
     c, pump, load = _page()
     c.eval("frames(5)")
     assert c.eval("els.chips.children.length") == len(presets.PRESETS)
+    assert c.eval("els.featured.children.length") == len(presets.FEATURED) == 3
     for p in presets.PRESETS:
         load(p["id"])
         assert c.eval("els.notice.textContent") == "", (p["id"], c.eval("els.notice.textContent"))

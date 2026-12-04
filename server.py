@@ -345,7 +345,8 @@ async def api_plan(request: Request) -> JSONResponse:
 
 
 async def api_catalog(_: Request) -> JSONResponse:
-    chips = [{"id": p["id"], "title": p["title"], "subject": p["subject"], "hands": presets.HANDS.get(p["id"], "")}
+    chips = [{"id": p["id"], "title": p["title"], "subject": p["subject"], "hands": presets.HANDS.get(p["id"], ""),
+              "featured": p["id"] in presets.FEATURED}
              for p in presets.PRESETS]
     return JSONResponse({"catalog": catalog.CATALOG, "presets": chips, "model": MODEL})
 

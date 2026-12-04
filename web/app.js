@@ -627,6 +627,14 @@
         if (p.hands) b.appendChild(el('small', null, p.hands));   // what your hands do
         b.addEventListener('click', function () { loadPreset(p.id); });
         $('chips').appendChild(b);
+        if (p.featured) {                              // the same experiment, also at the top
+          var f = el('button', p.subject + ' star');
+          f.type = 'button';
+          f.appendChild(el('b', null, p.title));
+          if (p.hands) f.appendChild(el('small', null, p.hands));
+          f.addEventListener('click', function () { loadPreset(p.id); });
+          $('featured').appendChild(f);
+        }
         count[p.subject] = (count[p.subject] || 0) + 1;
       });
       $('tabPhysics').textContent = 'Physics (' + count.physics + ')';

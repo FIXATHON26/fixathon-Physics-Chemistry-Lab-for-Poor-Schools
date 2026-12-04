@@ -44,6 +44,9 @@ section { background: var(--panel); border: 1px solid var(--line); border-radius
 .library button.physics { border-left-color: #4d8fd6; }
 .library button.chemistry { border-left-color: #3fb58a; }
 .library.only-physics button.chemistry, .library.only-chemistry button.physics { display: none; }
+.library.featured { max-height: none; min-height: 0; margin-bottom: 4px; }
+.library.featured button { border-color: #5a4710; border-left-color: var(--accent); background: #1f1b10; }
+.library.featured button b { font-size: 15px; }
 @media (max-width: 1100px) { .library { max-height: 320px; } }
 
 /* teachers' corner */

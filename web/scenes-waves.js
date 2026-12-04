@@ -378,86 +378,341 @@
   };
 
   // ---------------------------------------------------------------- lens
+  // Which of the two sharp places (st.focusAt) the student has found; reset on a new run.
+  var LENS = { st: null, t: -1, key: '', found: [false, false] };
+  var LR_C = '#4dd0e1', LR_P = '#ffd54f', LR_F = '#f48fb1', L_IMG = '#ff9a2a', L_VIR = '#7aa5ff', L_OK = '#5ee08a';
+  var L_GLASS = '#8fd0ff', L_SCR = '#c9d1db';
+  function lensFmt(x) { return Math.abs(x - Math.round(x)) < 0.05 ? x.toFixed(0) : x.toFixed(1); }
+  // Liang-Barsky: the part of a segment inside the box b = [x0, x1, y0, y1], or null.
+  function lensClip(x1, y1, x2, y2, b) {
+    var t0 = 0, t1 = 1, dx = x2 - x1, dy = y2 - y1, P = [-dx, dx, -dy, dy], Q = [x1 - b[0], b[1] - x1, y1 - b[2], b[3] - y1], i, r;
+    for (i = 0; i < 4; i++) {
+      if (P[i] === 0) { if (Q[i] < 0) return null; continue; }
+      r = Q[i] / P[i];
+      if (P[i] < 0) { if (r > t1) return null; if (r > t0) t0 = r; } else { if (r < t0) return null; if (r < t1) t1 = r; }
+    }
+    return [x1 + dx * t0, y1 + dy * t0, x1 + dx * t1, y1 + dy * t1];
+  }
+  // Sutherland-Hodgman: a polygon cut to the box b.
+  function lensClipPoly(pts, b) {
+    var e, i, out = pts;
+    function inside(q, e) { return e === 0 ? q[0] >= b[0] : e === 1 ? q[0] <= b[1] : e === 2 ? q[1] >= b[2] : q[1] <= b[3]; }
+    function cut(a, c, e) {
+      var k = e < 2 ? (b[e] - a[0]) / (c[0] - a[0]) : (b[e] - a[1]) / (c[1] - a[1]);
+      return [a[0] + (c[0] - a[0]) * k, a[1] + (c[1] - a[1]) * k];
+    }
+    for (e = 0; e < 4 && out.length; e++) {
+      var inp = out; out = [];
+      for (i = 0; i < inp.length; i++) {
+        var a = inp[i], c = inp[(i + 1) % inp.length], ia = inside(a, e), ic = inside(c, e);
+        if (ia) out.push(a);
+        if (ia !== ic) out.push(cut(a, c, e));
+      }
+    }
+    return out;
+  }
+  // A flame: round end at (x, y), tip pointing dir (-1 up, +1 down), size s.
+  function lensFlame(g, x, y, s, dir, t, alpha) {
+    var fl = 1 + 0.08 * Math.sin(t * 13) + 0.05 * Math.sin(t * 31), tipX = x + s * 0.15 * Math.sin(t * 9);
+    g.save(); g.globalAlpha = alpha == null ? 1 : alpha;
+    g.fillStyle = '#ff8f00';
+    g.beginPath(); g.moveTo(tipX, y + dir * 2.2 * s * fl);
+    g.bezierCurveTo(x + s, y + dir * s, x + s, y - dir * s * 0.9, x, y - dir * s * 0.9);
+    g.bezierCurveTo(x - s, y - dir * s * 0.9, x - s, y + dir * s, tipX, y + dir * 2.2 * s * fl);
+    g.closePath(); g.fill();
+    g.fillStyle = '#ffe082';
+    g.beginPath(); g.ellipse(x, y + dir * 0.2 * s, s * 0.45, s * 0.75, 0, 0, TAU); g.fill();
+    g.restore();
+  }
+  // A candle drawn as on a screen: base at (x, y), height hh, growing dir (-1 up, +1 down = upside down).
+  function lensCandle(g, x, y, hh, dir, t, alpha) {
+    var w = Math.max(3, hh * 0.2), body = hh * 0.66;
+    g.save(); g.globalAlpha = alpha;
+    g.fillStyle = '#f2ead0';
+    g.fillRect(x - w / 2, dir < 0 ? y - body : y, w, body);
+    g.restore();
+    lensFlame(g, x, y + dir * (body + hh * 0.1), Math.max(2, hh * 0.1), dir, t, alpha);
+  }
+
   K.lens = function (g, W, H, s, t, O) {
-    var p = s.p || {}, I = s.I || {}, f = Math.max(0.5, val(p.focal_cm, 10)), u;
-    var ay = 170, cx0 = 60, ho = 34, XE = 700, rc = '#ffd54f';
-    if (p.u_source === 'knob') u = Math.max(1, val(p.start_cm, 30) + val(I.knob, 0));
-    else u = I.dist == null ? null : I.dist / 10;
-    function candle(x) {
-      U.wall(g, x - 30, ay - 70, 140, -1);
-      g.fillStyle = '#f2ead0'; g.fillRect(x - 5, ay - ho + 10, 10, ho - 10);
-      disc(g, x, ay - ho + 2, 5, '#ffb300');
+    var p = s.p || {}, st = s.st || {}, i;
+    var f = Math.max(0.5, val(p.focal_cm, 10)), S = Math.max(0, val(p.screen_cm, 0)), A = Math.max(0.5, val(p.aperture_cm, 4));
+    var knob = p.u_source === 'knob', hasScreen = S > 0;
+    var u = typeof st.u === 'number' && isFinite(st.u) ? Math.max(0.3, st.u) : null;
+    var v = u != null && typeof st.v === 'number' && isFinite(st.v) ? st.v : null;
+    var real = v != null && v > 0, virt = v != null && v < 0, atF = u != null && v == null;
+    var gap = hasScreen && u != null ? S - u : 0, onScreen = hasScreen && u != null && gap > 0;
+    var sharp = val(st.sharp, 0), isSharp = onScreen && real && sharp > 0.85;
+    var canFocus = hasScreen && (st.canFocus != null ? !!st.canFocus : S >= 4 * f);
+    var fa = canFocus && st.focusAt && st.focusAt.length === 2 && isFinite(st.focusAt[0]) ? st.focusAt : null;
+
+    // which sharp places have been found (module state: reset on a new run, a new state or a new screen)
+    var key = fa ? fa[0].toFixed(2) + ',' + fa[1].toFixed(2) : '';
+    if (LENS.st !== st || t < LENS.t - 1e-6 || LENS.key !== key) { LENS.found = [false, false]; LENS.st = st; LENS.key = key; }
+    LENS.t = t;
+    if (fa && isSharp) LENS.found[Math.abs(u - fa[0]) <= Math.abs(u - fa[1]) ? 0 : 1] = true;
+    var found = LENS.found, nFound = (found[0] ? 1 : 0) + (found[1] ? 1 : 0);
+
+    // scale: candle at x0, everything to the right in cm; heights in pixels (exaggerated, like a textbook)
+    var x0 = 104, XR = hasScreen ? 540 : 704, ay = 165, h = 38;
+    var vs = clamp(104 / A, 5, 36), LH = A / 2 * vs, hcm = h / vs;
+    var Rcm = hasScreen ? Math.max(S * 1.2, (u || 0) + 4) : Math.max(6 * f, (u || 0) * 1.3);
+    var sc = (XR - x0) / Rcm, far = Rcm * 4, B = [6, XR, 54, 272];
+    var xl = u == null ? 0 : x0 + u * sc, xs = x0 + S * sc;
+    function X(cm) { return x0 + cm * sc; }
+    function seg(xa, ya, xb, yb, color, w, dash) {             // x in cm from the candle, y in px above the axis
+      var c = lensClip(X(xa), ay - ya, X(xb), ay - yb, B);
+      if (!c) return;
+      if (dash) dashed(g, c[0], c[1], c[2], c[3], color, w); else line(g, c[0], c[1], c[2], c[3], color, w);
     }
-    line(g, 20, ay, XE, ay, LINE, 1.5);
-    if (u == null) {
-      candle(cx0);
-      text(g, 'CANDLE (the wall)', cx0 + 20, ay + 56, 12, DIM, 'left', true);
-      U.board(g, 340, ay + 50, 54, 0, O);
-      text(g, 'lens: out of range', 340, ay + 90, 13, DIM, 'center');
-      reads(g, O, 24, 22, 1);
-      U.hint(g, W, H, 'Hold the board (the lens) in front of the wall, facing the candle.');
-      return;
+    function fillPoly(pts, color) {
+      var q = [], j;
+      for (j = 0; j < pts.length; j++) q.push([X(pts[j][0]), ay - pts[j][1]]);
+      q = lensClipPoly(q, B);
+      if (q.length < 3) return;
+      g.fillStyle = color; g.beginPath(); g.moveTo(q[0][0], q[0][1]);
+      for (j = 1; j < q.length; j++) g.lineTo(q[j][0], q[j][1]);
+      g.closePath(); g.fill();
     }
-    var sc = Math.min(85 / f, 590 / u), uInf = Math.abs(u - f) < 0.05;
-    var v = uInf ? null : u * f / (u - f), m = v == null ? 0 : Math.abs(v) / u, real = v != null && v > 0;
-    // a virtual image lies beyond the candle: slide the whole bench right to keep it on the page
-    var shift = 0;
-    if (v != null && !real) shift = clamp(40 - (cx0 + (u - Math.abs(v)) * sc), 0, 300);
-    var c0 = cx0 + shift, xl = c0 + u * sc, topY = ay - ho;
-    candle(c0);
-    arrow(g, c0, ay, c0, topY, rc, 3);
-    // F and 2F on both sides of the lens
-    var k, d;
-    for (k = 0; k < 4; k++) {
-      d = (k < 2 ? -1 : 1) * (k % 2 ? 2 : 1);
-      var fxx = xl + d * f * sc;
-      if (fxx > 14 && fxx < 706) {
-        line(g, fxx, ay - 6, fxx, ay + 6, DIM, 2);
-        text(g, Math.abs(d) === 2 ? '2F' : 'F', fxx, ay + 18, 12, DIM, 'center', true);
+
+    // legend
+    var LEG = [[LR_C, 'straight through the centre'], [LR_P, 'parallel → through F'], [LR_F, 'through F → parallel'], ['rgba(255,170,60,0.8)', 'light cone']];
+    var lx = 16;
+    for (i = 0; i < LEG.length; i++) {
+      line(g, lx, 16, lx + 20, 16, LEG[i][0], i === 3 ? 7 : 3);
+      text(g, LEG[i][1], lx + 26, 16, 13, INK);
+      lx += 26 + LEG[i][1].length * 6.4 + 26;
+    }
+
+    // the bench: axis, wall, ruler in cm from the candle
+    line(g, 6, ay, XR, ay, LINE, 1.5);
+    U.wall(g, x0 - 44, ay - 80, 106, -1);
+    text(g, 'CANDLE (the wall)', 16, 62, 12, DIM, 'left', true);
+    var rEnd = Math.min(Rcm, (XR - x0) / sc), step = 5, ry = 284;
+    while (step * sc < 42) step *= 2;
+    line(g, x0, ry, x0 + rEnd * sc, ry, GLASS, 2);
+    for (i = 0; i <= rEnd + 1e-6; i += step / 2) {
+      var major = Math.abs(i / step - Math.round(i / step)) < 1e-6;
+      line(g, X(i), ry, X(i), ry + (major ? 7 : 4), GLASS, 1.5);
+      var nearFound = fa && ((found[0] && Math.abs(i - fa[0]) < step * 0.45) || (found[1] && Math.abs(i - fa[1]) < step * 0.45));
+      if (major && !nearFound) text(g, i === 0 ? '0 cm' : String(i), X(i), ry + 15, 12, DIM, 'center');
+    }
+    if (fa) {                                                  // the sharp places, once found
+      for (i = 0; i < 2; i++) {
+        if (!found[i] || (i === 1 && Math.abs(fa[1] - fa[0]) < 0.05)) continue;
+        var fx = X(fa[i]);
+        g.fillStyle = L_OK; g.beginPath(); g.moveTo(fx, ry - 1); g.lineTo(fx - 7, ry - 13); g.lineTo(fx + 7, ry - 13); g.closePath(); g.fill();
+        text(g, lensFmt(fa[i]), fx, ry + 15, 13, L_OK, 'center', true);
       }
     }
-    // the lens, held by the board
-    g.save(); g.globalAlpha = 0.9;
-    g.fillStyle = 'rgba(140,200,240,0.3)'; g.strokeStyle = '#8fd0ff'; g.lineWidth = 2.5;
-    g.beginPath(); g.moveTo(xl, ay - 66); g.quadraticCurveTo(xl + 18, ay, xl, ay + 66); g.quadraticCurveTo(xl - 18, ay, xl, ay - 66);
-    g.closePath(); g.fill(); g.stroke(); g.restore();
-    line(g, xl, ay + 66, xl, ay + 84, GLASS, 3);
-    U.board(g, xl, ay + 104, 40, 0, O);
-    text(g, 'LENS (the board)', xl, ay + 134, 11, DIM, 'center', true);
-    // principal rays from the top of the candle
-    function ext(x1, y1, x2, y2, xe) { return y1 + (y2 - y1) * (xe - x1) / (x2 - x1); }
-    line(g, c0, topY, xl, topY, rc, 2);                                  // ray 1: parallel to the axis ...
-    line(g, xl, topY, XE, ext(xl, topY, xl + f * sc, ay, XE), rc, 2);   // ... then through the far focus
-    if (uInf) {
-      line(g, c0, topY, xl, ay, rc, 2);                                  // ray 2: through the centre, parallel to ray 1 after
-      line(g, xl, ay, XE, ay + (XE - xl) * (ay - topY) / (xl - c0), rc, 2);
-      text(g, 'u = f: no image, the rays leave parallel', 400, 90, 15, ACCENT, 'center', true);
-    } else {
-      var xi = xl + v * sc, hi = clamp(m * ho, 0, 85), yi = real ? ay + hi : ay - hi;
-      line(g, c0, topY, XE, ext(c0, topY, xl, ay, XE), rc, 2);          // ray 2: straight through the centre
-      if (xi > 14 && xi < 706) {
-        if (real) {
-          arrow(g, xi, ay, xi, yi, '#ff9a2a', 4);
-          text(g, 'real image', xi, yi + 16, 12, '#ff9a2a', 'center', true);
-        } else {
-          dashed(g, xl, topY, xi, yi, 'rgba(110,160,255,0.8)', 1.5);      // the rays only seem to come from here
-          dashed(g, xl, ay, xi, yi, 'rgba(110,160,255,0.8)', 1.5);
-          arrow(g, xi, ay, xi, yi, 'rgba(80,130,255,0.8)', 4);
-          text(g, 'virtual image', xi, ay + 32, 12, '#7aa5ff', 'center', true);
+
+    // the screen
+    if (hasScreen) {
+      g.fillStyle = L_SCR; g.fillRect(xs - 4, ay - 96, 8, 196);
+      text(g, 'SCREEN', xs, ay - 105, 12, L_SCR, 'center', true);
+    }
+
+    if (u != null) {
+      // F and 2F on both sides of the lens
+      for (i = 0; i < 4; i++) {
+        var d = (i < 2 ? -1 : 1) * (i % 2 ? 2 : 1), fxx = xl + d * f * sc;
+        if (fxx > 12 && fxx < XR - 6) {
+          line(g, fxx, ay - 6, fxx, ay + 6, INK, 2);
+          text(g, Math.abs(d) === 2 ? '2F' : 'F', fxx, ay + 17, 13, '#b0bec5', 'center', true);
         }
+      }
+      dashed(g, xl, ay - 108, xl, ay + 106, 'rgba(143,208,255,0.35)', 1.5);   // the plane of the lens
+
+      var yi = v == null ? 0 : -v / u * h;                     // image height, px above the axis (negative = upside down)
+      var xImg = v == null ? 0 : u + v;                        // image position, cm from the candle
+      var xE = onScreen ? S : far;                             // light stops at the screen
+      var blocked = hasScreen && !onScreen, RAYS = [[0, LR_C], [h, LR_P]];
+      if (!atF && Math.abs(f - u) > 1e-6) RAYS.push([h * f / (f - u), LR_F]);
+      var CONE = 'rgba(255,170,60,0.2)', EDGE = 'rgba(255,170,60,0.75)';
+      if (blocked) {                                           // the screen is in the way: no light reaches the lens
+        var kS = S / u;
+        fillPoly([[0, h], [S, h + (LH - h) * kS], [S, h + (-LH - h) * kS]], CONE);
+        for (i = 0; i < RAYS.length; i++) if (Math.abs(RAYS[i][0]) < 2000) seg(0, h, S, h + (RAYS[i][0] - h) * kS, RAYS[i][1], 2.5);
       } else {
-        text(g, real ? 'the image is far off the page to the right >>' : '<< the image is far off the page to the left', 400, 90, 13, ACCENT, 'center', true);
+      // the cone of light from the flame tip through the whole lens
+      var s1 = (LH - h) / u - LH / f, s2 = (-LH - h) / u + LH / f;
+      var y1 = LH + s1 * (xE - u), y2 = -LH + s2 * (xE - u);
+      fillPoly([[0, h], [u, LH], [u, -LH]], CONE);
+      seg(0, h, u, LH, EDGE, 1.5); seg(0, h, u, -LH, EDGE, 1.5);
+      if (real && xImg < xE) {
+        fillPoly([[u, LH], [u, -LH], [xImg, yi]], CONE);
+        fillPoly([[xImg, yi], [xE, y1], [xE, y2]], 'rgba(255,170,60,0.14)');
+      } else fillPoly([[u, LH], [xE, y1], [xE, y2], [u, -LH]], CONE);
+      seg(u, LH, xE, y1, EDGE, 1.5); seg(u, -LH, xE, y2, EDGE, 1.5);
+      if (real && onScreen && xImg > S) {                      // where the light would have met
+        seg(S, y1, xImg, yi, 'rgba(255,170,60,0.5)', 1.5, true); seg(S, y2, xImg, yi, 'rgba(255,170,60,0.5)', 1.5, true);
+      }
+      if (virt) { seg(u, LH, xImg, yi, 'rgba(122,165,255,0.45)', 1.5, true); seg(u, -LH, xImg, yi, 'rgba(122,165,255,0.45)', 1.5, true); }
+
+      // the three rays from the tip of the flame
+      for (i = 0; i < RAYS.length; i++) {
+        var yl = RAYS[i][0], so = (yl - h) / u - yl / f;
+        if (Math.abs(yl) > 2000) continue;
+        seg(0, h, u, yl, RAYS[i][1], 2.5);
+        seg(u, yl, xE, yl + so * (xE - u), RAYS[i][1], 2.5);
+        if (virt) seg(u, yl, xImg, yi, RAYS[i][1], 1.5, true);
+      }
+      }
+
+      // the lens (the board)
+      var bul = clamp(LH * 0.3, 5, 16);
+      g.fillStyle = 'rgba(140,200,240,0.3)'; g.strokeStyle = L_GLASS; g.lineWidth = 2.5;
+      g.beginPath(); g.moveTo(xl, ay - LH); g.quadraticCurveTo(xl + bul, ay, xl, ay + LH); g.quadraticCurveTo(xl - bul, ay, xl, ay - LH);
+      g.closePath(); g.fill(); g.stroke();
+      text(g, 'LENS (board)', clamp(hasScreen && xl < xs ? Math.min(xl, xs - 75) : xl, 60, XR - 50), virt ? ay + LH + 20 : ay - Math.max(LH, h) - 22, 13, L_GLASS, 'center', true);
+
+      // the image
+      var xi = X(xImg), lim = 104, yc = clamp(yi, -lim, lim), cut = Math.abs(yi) > lim;
+      if (blocked) {
+        text(g, 'the screen blocks the light', xs, ay + 111, 13, L_IMG, 'center', true);
+      } else if (real) {
+        if (xi <= XR - 4) {
+          var ghost = onScreen && xImg > S + 0.3, inAir = onScreen && !isSharp && !ghost;
+          var al = ghost ? 0.4 : inAir ? 0.6 : 1;
+          g.save(); g.globalAlpha = al;
+          if (ghost) dashed(g, xi, ay, xi, ay - yc, L_IMG, 3); else arrow(g, xi, ay, xi, ay - yc, L_IMG, 4);
+          g.restore();
+          if (!cut) lensFlame(g, xi, ay - yc + 8, 5, 1, t, al);
+          if (ghost && XR - xs > 56) {                          // behind the screen: the light never gets there
+            var gx = clamp(xi, xs + 34, XR - 30);
+            text(g, 'would', gx, ay - 52, 13, L_IMG, 'center', true);
+            text(g, 'meet here', gx, ay - 36, 13, L_IMG, 'center', true);
+          } else if (!ghost && !isSharp) {
+            var iy = Math.max(ay - yc * 0.5, ay + 36), left = onScreen && xi + 60 > xs - 40;
+            text(g, 'image', left ? xi - 10 : xi + 10, iy, 13, L_IMG, left ? 'right' : 'left', true);
+          }
+        } else if (onScreen && XR - xs > 56) {
+          text(g, 'would meet', XR - 30, ay - 52, 13, L_IMG, 'center', true);
+          text(g, 'further →', XR - 30, ay - 36, 13, L_IMG, 'center', true);
+        } else if (!onScreen) text(g, 'image: further right →', XR - 4, ay - 60, 13, L_IMG, 'right', true);
+      } else if (virt) {
+        if (xi >= 12) {
+          g.save(); g.globalAlpha = 0.55; arrow(g, xi, ay, xi, ay - yc, L_VIR, 4); g.restore();
+          if (!cut) lensFlame(g, xi, ay - yc - 8, 5, -1, t, 0.45);
+          text(g, 'virtual', clamp(xi, 28, 640), ay + 36, 13, L_VIR, 'center', true);
+          text(g, 'image', clamp(xi, 28, 640), ay + 52, 13, L_VIR, 'center', true);
+        } else {
+          text(g, '← virtual image', 10, ay + 36, 13, L_VIR, 'left', true);
+          text(g, '   far behind', 10, ay + 52, 13, L_VIR, 'left', true);
+        }
+        // the eye that sees it
+        var ex = Math.min(xl + 120, XR - 30);
+        g.strokeStyle = INK; g.lineWidth = 2.5;
+        g.beginPath(); g.moveTo(ex - 18, ay); g.quadraticCurveTo(ex, ay - 15, ex + 18, ay); g.quadraticCurveTo(ex, ay + 15, ex - 18, ay);
+        g.closePath(); g.stroke();
+        disc(g, ex - 5, ay, 6, L_VIR); disc(g, ex - 6, ay, 2.5, '#10141a');
+        text(g, 'look through', ex + 4, ay + 40, 14, L_VIR, 'center', true);
+        text(g, 'the lens', ex + 4, ay + 57, 14, L_VIR, 'center', true);
+      } else if (atF) {
+        text(g, 'u = F: the rays leave parallel, no image', 300, 64, 14, ACCENT, 'center', true);
+      }
+
+      // what reaches the screen: a point (sharp) or a spread (the blur circle)
+      if (onScreen) {
+        var ya = clamp(ay - y1, ay - 96, ay + 100), yb = clamp(ay - y2, ay - 96, ay + 100);
+        if (isSharp) disc(g, xs, ay - yc, 6, L_OK);
+        else if (Math.abs(ya - yb) < 3) disc(g, xs, (ya + yb) / 2, 5, '#ff6d00');
+        else line(g, xs, ya, xs, yb, '#ff6d00', 8);
+        var bl = val(st.blur, null);
+        text(g, isSharp ? 'sharp!' : bl == null ? '' : 'blur ' + num(bl, 1) + ' cm', xs, ay + 111, 13,
+             isSharp ? L_OK : '#ff8a3d', 'center', true);
       }
     }
-    dim(g, c0, xl, 335, 'u = ' + num(u, 1) + ' cm', rc);
-    if (v != null) {
-      if (real && xl + v * sc <= 706) dim(g, xl, xl + v * sc, 360, 'v = ' + num(v, 1) + ' cm', '#ff9a2a');
-      else if (!real && xl + v * sc >= 14) dim(g, xl + v * sc, xl, 360, 'v = ' + num(Math.abs(v), 1) + ' cm (virtual)', '#7aa5ff');
+
+    // the candle: an upright arrow with a flame on its tip
+    arrow(g, x0, ay, x0, ay - h, '#f2ead0', 4);
+    lensFlame(g, x0, ay - h - 6, 5, -1, t, 1);
+
+    // u and v
+    function dimL(x1, x2, y, label, col, open) {             // open: 1 = runs off to the right, -1 = off to the left
+      line(g, x1, y, x2, y, col, 2);
+      if (open === -1) arrow(g, x2, y, x1, y, col, 2); else line(g, x1, y - 6, x1, y + 6, col, 2);
+      if (open === 1) arrow(g, x1, y, x2, y, col, 2); else line(g, x2, y - 6, x2, y + 6, col, 2);
+      text(g, label, clamp((x1 + x2) / 2, 90, XR - 50), y - 12, 14, col, 'center', true);
     }
-    reads(g, O, 24, 22, 3);
-    var rs = (O && O.reads) || [], im = rs.length ? rs[rs.length - 1] : null;
-    if (im && typeof im.value === 'string') text(g, im.value, 696, 24, 13, ACCENT, 'right', true);
-    U.hint(g, W, H, 'Move the lens (board) toward and away from the wall: watch the image change.');
+    if (u != null) {
+      dimL(x0, Math.min(xl, XR), 326, 'u = ' + num(u, 1) + ' cm', LR_P, xl > XR ? 1 : 0);
+      if (blocked) { /* no image */ }
+      else if (real) dimL(xl, Math.min(X(xImg), XR), 358, 'v = ' + num(v, 1) + ' cm', L_IMG, X(xImg) > XR ? 1 : 0);
+      else if (virt) dimL(Math.max(X(xImg), 8), xl, 358, 'v = ' + num(v, 1) + ' cm (virtual)', L_VIR, X(xImg) < 8 ? -1 : 0);
+      else text(g, 'v: none', xl, 346, 14, DIM, 'center', true);
+    }
+
+    // top line: the sharp places found so far, or what the image is
+    if (hasScreen && !canFocus) {
+      text(g, 'Screen nearer than 4f (' + lensFmt(4 * f) + ' cm): NO lens position is sharp', 16, 40, 15, '#ff7a6b', 'left', true);
+    } else if (hasScreen) {
+      text(g, 'SHARP PLACES', 16, 40, 12, DIM, 'left', true);
+      for (i = 0; i < 2; i++) {
+        var bx = 112 + i * 150, ok = fa && found[i];
+        g.strokeStyle = ok ? L_OK : LINE; g.lineWidth = 2; g.strokeRect(bx, 29, 140, 23);
+        text(g, ok ? 'u ' + lensFmt(fa[i]) + '  v ' + lensFmt(S - fa[i]) + '  ×' + (fa[i] > 0 ? ((S - fa[i]) / fa[i]).toFixed(1) : '-') : '?',
+             bx + 70, 41, 14, ok ? L_OK : DIM, 'center', true);
+      }
+      if (nFound === 2) text(g, 'u and v swap!', 416, 41, 15, ACCENT, 'left', true);
+    } else if (u != null) {
+      var kind = atF ? 'no image (u = F)' : virt ? 'virtual, upright, ×' + num(val(st.m, 0), 1)
+        : 'real, upside down, ×' + num(val(st.m, 0), 1) + (st.side === 0 ? ' (same size: u = 2F)' : val(st.m, 0) > 1 ? ' (bigger)' : ' (smaller)');
+      text(g, 'Image: ' + kind, 16, 40, 15, virt ? L_VIR : atF ? ACCENT : L_IMG, 'left', true);
+    }
+
+    // inset: what the screen shows
+    if (hasScreen) {
+      var ix = 552, iw = 160, cxI = ix + iw / 2, sy0 = 82, sh = 140, cyI = sy0 + sh / 2;
+      g.strokeStyle = LINE; g.lineWidth = 1.5; g.strokeRect(ix, 56, iw, 220);
+      text(g, 'THE SCREEN SHOWS', cxI, 69, 12, DIM, 'center', true);
+      g.fillStyle = '#1e242c'; g.fillRect(ix + 8, sy0, iw - 16, sh);
+      g.strokeStyle = isSharp ? L_OK : L_SCR; g.lineWidth = isSharp ? 4 : 2; g.strokeRect(ix + 8, sy0, iw - 16, sh);
+      var big = 'no picture', small = '', bigC = DIM;
+      if (u == null) small = 'no lens';
+      else if (!onScreen) small = 'lens past the screen';
+      else if (atF) small = 'rays leave parallel';
+      else if (virt) small = 'rays never meet';
+      else {
+        // size on the screen: where the ray through the centre lands (= m when sharp)
+        var mS = gap / u, hh = clamp(mS * 58, 6, 112), kpx = hh / (mS * hcm);
+        var r = val(st.blur, 0) * kpx / 2, rMax = Math.max(4, Math.min(56, (sh - hh) / 2 - 6)), rd = Math.min(r, rMax);
+        var base = cyI - hh / 2;
+        if (rd < 1) lensCandle(g, cxI, base, hh, 1, t, 1);
+        else {
+          var a = clamp(0.5 * 5 / (5 + rd), 0.1, 0.45) * (r > rMax ? Math.max(0.35, rMax / r) : 1);
+          g.fillStyle = 'rgba(255,190,90,0.10)';                // the light spread over the blur circle
+          g.beginPath(); g.ellipse(cxI, cyI, Math.min(rd + hh * 0.12, 64), Math.min(rd + hh / 2, sh / 2 - 2), 0, 0, TAU); g.fill();
+          lensCandle(g, cxI, base, hh, 1, t, a);
+          for (i = 0; i < 12; i++) {
+            var ang = i * TAU / 6 + (i < 6 ? 0 : TAU / 12), rr = i < 6 ? rd * 0.5 : rd;
+            lensCandle(g, cxI + Math.cos(ang) * rr, base + Math.sin(ang) * rr, hh, 1, t, a);
+          }
+        }
+        big = isSharp ? 'SHARP' : 'blurred'; bigC = isSharp ? L_OK : L_IMG;
+        small = isSharp ? '×' + num(val(st.m, 0), 1) + ', upside down' : 'sharpness ' + Math.round(sharp * 100) + '%';
+      }
+      if (big === 'no picture') text(g, '?', cxI, cyI, 40, '#3a4250', 'center', true);
+      text(g, big, cxI, 240, 20, bigC, 'center', true);
+      text(g, small, cxI, 262, 13, isSharp ? L_OK : INK, 'center');
+    }
+
+    // one line for the student
+    var verb = knob ? 'Turn the knob' : 'Slide the board', hint;
+    if (u == null) hint = 'Point the board at the wall (the candle), from about 40 cm away.';
+    else if (!hasScreen) hint = atF ? 'At F the rays leave parallel: no image anywhere. Move the lens.'
+      : virt ? 'Inside F there is no real image: look through the lens, a magnifying glass.'
+      : verb + ' toward and away from the candle: watch the image change.';
+    else if (!onScreen) hint = 'The lens is past the screen: bring it back between the candle and the screen.';
+    else if (!canFocus) hint = verb + ' anywhere: nothing is sharp. The screen must be at least 4f away.';
+    else if (atF) hint = 'At F the rays leave parallel: they never meet, so the screen shows no picture.';
+    else if (virt) hint = 'Inside F the rays spread apart: the screen catches nothing. Look through the lens.';
+    else if (isSharp) hint = nFound === 2 ? 'Both sharp places found: compare u and v. They swap!' : 'Sharp! Write down u and v, then find the other sharp place.';
+    else if (nFound === 2) hint = 'Now bring the lens inside F (closer than ' + lensFmt(f) + ' cm to the candle): what happens?';
+    else if (found[1]) hint = 'Keep going toward the candle: there is a second sharp place.';
+    else if (found[0]) hint = verb + ' back toward the screen: there is a second sharp place.';
+    else hint = 'Start near the screen and ' + (knob ? 'turn the knob' : 'move the lens') + ' slowly toward the candle until it beeps.';
+    U.hint(g, W, H, hint);
   };
 
   // ---------------------------------------------------------------- refraction

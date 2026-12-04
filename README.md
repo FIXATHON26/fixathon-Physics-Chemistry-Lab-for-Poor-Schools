@@ -12,8 +12,27 @@ electronics board (an [Atech](https://atech.dev) Big Kit) and a laptop:
   tilt it to pour into the big beaker; turn the knob as a burette tap;
   blow the flame out.
 
-41 experiments are built in (36 physics, 5 chemistry). Each one opens with what to do,
+42 experiments are built in (36 physics, 6 chemistry). Each one opens with what to do,
 what to look for, the science behind it and questions to think about.
+
+### Start here: three experiments a blackboard cannot show
+
+Chosen because they are the hardest to explain with chalk, and made with the most care:
+
+- **Electromagnetic induction.** The board is a magnet; a book is the coil. The page
+  draws the field lines and counts those through the coil, with a graph of that flux
+  and the current side by side: current flows only while the flux *changes*. Pushing
+  in and pulling out, the board buzzes against your hand: the coil pushes back
+  (Lenz's law). A button turns the magnet round; spinning the board flat makes
+  alternating current.
+- **Convex lens.** The wall is a candle, the board is the lens, and there is a screen.
+  Slide the lens until the board beeps: the image is sharp. The page shows the rays,
+  why the picture is blurred anywhere else, and that there are exactly two sharp
+  places, which swap u and v.
+- **Titration.** The board is the burette: tip it for single drops or a stream, shake
+  it to swirl the flask. Pink clouds appear where drops land and swirl away, until
+  one stays. A magnified view shows the ions: every OH⁻ meets an H⁺, which is why one
+  drop at the end changes the pH so much. You get a verdict on how close you stopped.
 
 A smaller feature, for teachers: say or type an experiment that is not in the list
 ("show a flame test with copper") and Claude sets it up from the same building blocks.
@@ -118,7 +137,7 @@ python server.py               # then open http://localhost:8000 in Chrome or Ed
 Chrome or Edge on a computer is required: the page uses Web Serial for the board.
 Claude credentials are only needed for the teachers' "design a new experiment" box
 (its voice input uses the browser's speech recognition, which sends the audio to the
-browser vendor's service). Without them all 41 built-in experiments still work.
+browser vendor's service). Without them all 42 built-in experiments still work.
 
 Settings: `LAB_MODEL` (default `claude-opus-5-5`), `LAB_EFFORT` (default `low`, for a
 quick answer to a teacher's request), `LAB_PORT`.
@@ -158,7 +177,7 @@ credentials at hand:
 |---|---|
 | [server.py](server.py) | The page, the catalogue, and the Claude planner with its prompt |
 | [catalog.py](catalog.py) | Every effect and its parameters: the one source of truth |
-| [presets.py](presets.py) | The 41 built-in experiments |
+| [presets.py](presets.py) | The 42 built-in experiments |
 | [web/engine.js](web/engine.js) | The effects: inputs in, one output frame out |
 | [web/scenes.js](web/scenes.js), `web/scenes-*.js` | The drawing of each experiment on the page |
 | [tools/preview.py](tools/preview.py) | Renders any experiment's drawing to a PNG, without a browser |
