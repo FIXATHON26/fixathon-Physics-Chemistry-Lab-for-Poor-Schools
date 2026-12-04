@@ -360,7 +360,40 @@ async def api_preset(request: Request) -> JSONResponse:
     return JSONResponse({"plan": normalize_plan(p), "source": "preset"})
 
 
+def design_of(p: dict) -> dict:
+    """How a built-in experiment was designed, for the teachers' Make panel: each step
+    beside what happens in a real lab and what the class gets instead."""
+    plan = normalize_plan(p)
+    d = presets.DESIGNS.get(p["id"], {})
+    rows = d.get("steps") or [("", [])] * len(plan["steps"])
+    return {
+        "title": plan["title"], "subject": plan["subject"],
+        "goal": d.get("goal") or plan["summary"], "real_lab": d.get("real_lab", ""),
+        "board_is": d.get("board_is", ""), "hands": presets.HANDS.get(p["id"], ""),
+        "setup": plan["setup"], "honesty": plan["honesty"],
+        "effects": [{"effect": e["effect"], "name": catalog.BY_ID[e["effect"]]["name"]} for e in plan["effects"]],
+        "steps": [{"step": s, "real": real, "feedback": [{"channel": c, "show": w} for c, w in fb]}
+                  for s, (real, fb) in zip(plan["steps"], rows)],
+    }
+
+
+async def api_make(request: Request) -> JSONResponse:
+    """The teachers' Make panel (a demo: no Claude call). What the teacher said picks the
+    nearest built-in experiment; the page shows its design, then builds it on OK."""
+    try:
+        body = await request.json()
+    except json.JSONDecodeError:
+        return JSONResponse({"error": "The request is not JSON"}, status_code=400)
+    text = str(body.get("text") or "").strip()
+    p = presets.match(text) if text else None
+    if not p:
+        return JSONResponse({"error": "No built-in experiment matches that yet. Name the topic, "
+                                      "for example \"refraction\", \"titration\" or \"induction\"."})
+    return JSONResponse({"design": design_of(p), "plan": normalize_plan(p), "source": "preset"})
+
+
 app = Starlette(routes=[
+    Route("/api/make", api_make, methods=["POST"]),
     Route("/api/plan", api_plan, methods=["POST"]),
     Route("/api/catalog", api_catalog),
     Route("/api/preset/{id}", api_preset),

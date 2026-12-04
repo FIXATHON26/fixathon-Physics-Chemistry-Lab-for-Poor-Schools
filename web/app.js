@@ -18,7 +18,7 @@
     return 'rgb(' + g(c[0]) + ',' + g(c[1]) + ',' + g(c[2]) + ')';
   }
 
-  var eng = null, plan = null, busy = false;
+  var eng = null, plan = null;
 
   // ------------------------------------------------------------- notices
   function notice(text) {
@@ -479,35 +479,110 @@
     chart.series = {}; chart.order = []; readKey = ''; $('reads').textContent = '';
     renderPlan(p, source);
     if (planUsesMic(p) && !micOn) { $('useMic').checked = true; micStart(); }
-    if ($('speak').checked && p.spoken_reply && window.speechSynthesis) {
-      var u = new SpeechSynthesisUtterance(p.spoken_reply);
-      u.lang = $('lang').value;
-      window.speechSynthesis.cancel(); window.speechSynthesis.speak(u);
-    }
   }
 
-  function setBusy(on) {
-    busy = on;
-    $('go').disabled = on;
-    $('go').textContent = on ? 'Claude is planning…' : 'Plan it';
-    if (on) $('banner').textContent = '';
+  // ------------------------------------------------ the teachers' Make panel
+  // A demo: what the teacher says picks the nearest built-in experiment (no Claude call).
+  // Left: its design, re-done each time the teacher says more. OK: it is made, and on the
+  // right every step stands beside what happens in a real lab and what the class gets instead.
+  var CHANNEL = { lights: 'Light grid', motor: 'Buzz', speaker: 'Sound', screen: 'Small screen', page: 'Drawing' };
+  var made = null, said = [];
+
+  function wsNotice(text) { var n = $('wsNotice'); n.hidden = !text; n.textContent = text || ''; }
+
+  function say(text) {
+    if (!$('speak').checked || !text || !window.speechSynthesis) return;
+    var u = new SpeechSynthesisUtterance(text);
+    u.lang = $('lang').value;
+    window.speechSynthesis.cancel(); window.speechSynthesis.speak(u);
+  }
+
+  function openWorkshop(open) {
+    $('workshop').hidden = !open;
+    if (open) audioInit();
+  }
+
+  // Items appear one after another, as if being written out.
+  function reveal(node, i) { node.className = (node.className ? node.className + ' ' : '') + 'appear'; node.style.animationDelay = (0.12 * i) + 's'; return node; }
+
+  function renderDesign(d) {
+    var box = $('design'), i = 0;
+    box.className = ''; box.textContent = '';
+    box.appendChild(reveal(el('h4', 'title', d.title), i++));
+    var tags = el('div', 'tags');
+    tags.appendChild(el('span', null, SUBJECT[d.subject] || d.subject));
+    box.appendChild(reveal(tags, i++));
+    function part(label, text) {
+      if (!text) return;
+      var p = el('p'); p.appendChild(el('b', null, label + ' ')); p.appendChild(document.createTextNode(text));
+      box.appendChild(reveal(p, i++));
+    }
+    part('Today they learn:', d.goal);
+    part('In a school with a lab:', d.real_lab);
+    part('The board is:', d.board_is);
+    part('Their hands:', d.hands);
+    if (d.setup && d.setup.length) {
+      box.appendChild(reveal(el('h4', null, 'Setting up'), i++));
+      var ol = el('ol'); d.setup.forEach(function (s) { ol.appendChild(el('li', null, s)); });
+      box.appendChild(reveal(ol, i++));
+    }
+    if (d.honesty) box.appendChild(reveal(el('p', 'honesty', d.honesty), i++));
+    part('Built from:', (d.effects || []).map(function (e) { return e.name; }).join(', '));
+    $('ok').disabled = false;
+  }
+
+  function renderBuild(d) {
+    var box = $('build');
+    box.className = ''; box.textContent = '';
+    var head = el('div', 'fbrow fbhead');
+    ['Step: the children do', 'In a real lab', 'Here they get'].forEach(function (t) { head.appendChild(el('b', null, t)); });
+    box.appendChild(head);
+    d.steps.forEach(function (s, i) {
+      var row = reveal(el('div', 'fbrow'), i);
+      var step = el('div', 'fbstep'); step.appendChild(el('i', null, String(i + 1))); step.appendChild(document.createTextNode(s.step));
+      row.appendChild(step);
+      row.appendChild(el('div', 'fbreal', s.real || '—'));
+      var here = el('div', 'fbhere');
+      if (!s.feedback.length) here.appendChild(el('span', 'muted', '—'));
+      s.feedback.forEach(function (f) {
+        var line = el('p');
+        line.appendChild(el('span', 'ch ch-' + f.channel, CHANNEL[f.channel] || f.channel));
+        line.appendChild(document.createTextNode(' ' + f.show));
+        here.appendChild(line);
+      });
+      row.appendChild(here);
+      box.appendChild(row);
+    });
+    $('toBench').hidden = false;
   }
 
   async function submit() {
     var text = $('text').value.trim();
-    if (!text || busy) return;
-    audioInit(); setBusy(true); notice('');
+    if (!text) return;
+    audioInit(); wsNotice('');
+    said.push(text);
+    $('said').appendChild(el('li', null, text));
+    $('text').value = '';
     try {
-      var res = await fetch('/api/plan', {
-        method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ text: text, current: plan })
-      });
-      var data = await res.json();
-      if (data.error || data.notice) notice(data.error || data.notice);
-      if (data.plan) loadPlan(data.plan, data.source);
+      var data = await (await fetch('/api/make', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ text: text })
+      })).json();
+      if (data.error) { wsNotice(data.error); return; }
+      made = data;
+      renderDesign(data.design);
+      // A new design: what was made from the old one no longer applies.
+      $('build').className = 'empty'; $('build').textContent = 'Press OK to make it.'; $('toBench').hidden = true;
+      say('Here is a design: ' + data.design.title + '. Say what to change, or press OK.');
     } catch (e) {
-      notice('Request failed: ' + (e.message || e) + '. Is the server still running?');
-    } finally { setBusy(false); }
+      wsNotice('Request failed: ' + (e.message || e) + '. Is the server still running?');
+    }
+  }
+
+  function makeIt() {
+    if (!made) return;
+    loadPlan(made.plan, made.source);
+    renderBuild(made.design);
+    say('Made. Every step is on the right, with what the board does for it.');
   }
 
   async function loadPreset(id) {
@@ -524,12 +599,12 @@
   function setListening(on) {
     listening = on;
     $('mic').setAttribute('aria-pressed', on ? 'true' : 'false');
-    $('micLabel').textContent = on ? 'Listening… press again when done' : 'Press and say it';
+    $('micLabel').textContent = on ? 'Listening… press again when done' : 'Press and speak';
   }
 
   function toggleListen() {
     audioInit();
-    if (!SR) { notice('This browser has no speech recognition. Use Chrome or Edge, or type below.'); return; }
+    if (!SR) { wsNotice('This browser has no speech recognition. Use Chrome or Edge, or type below.'); return; }
     if (listening) { rec.stop(); return; }
     if (window.speechSynthesis) window.speechSynthesis.cancel();
     rec = new SR();
@@ -541,12 +616,12 @@
       heard = s; $('text').value = s;
     };
     rec.onerror = function (ev) {
-      if (ev.error === 'not-allowed' || ev.error === 'service-not-allowed') notice('No microphone permission: allow the microphone in the address bar.');
-      else if (ev.error === 'network') notice('Speech recognition needs the internet (the browser sends the audio to its own service). You can type instead.');
-      else if (ev.error !== 'no-speech' && ev.error !== 'aborted') notice('Speech recognition error: ' + ev.error);
+      if (ev.error === 'not-allowed' || ev.error === 'service-not-allowed') wsNotice('No microphone permission: allow the microphone in the address bar.');
+      else if (ev.error === 'network') wsNotice('Speech recognition needs the internet (the browser sends the audio to its own service). You can type instead.');
+      else if (ev.error !== 'no-speech' && ev.error !== 'aborted') wsNotice('Speech recognition error: ' + ev.error);
     };
     rec.onend = function () { setListening(false); if (heard.trim()) submit(); };
-    try { rec.start(); setListening(true); } catch (e) { notice('Could not start speech recognition: ' + (e.message || e)); }
+    try { rec.start(); setListening(true); } catch (e) { wsNotice('Could not start speech recognition: ' + (e.message || e)); }
   }
 
   // ---------------------------------------------------------------- loop
@@ -581,6 +656,10 @@
     $('empty').addEventListener('click', function () { eng.resetLab(); });
     $('mic').addEventListener('click', toggleListen);
     $('go').addEventListener('click', submit);
+    $('make').addEventListener('click', function () { openWorkshop(true); });
+    $('wsClose').addEventListener('click', function () { openWorkshop(false); });
+    $('ok').addEventListener('click', makeIt);
+    $('toBench').addEventListener('click', function () { openWorkshop(false); });
     $('connect').addEventListener('click', connect);
     $('text').addEventListener('keydown', function (e) {
       if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); submit(); }
@@ -592,7 +671,8 @@
     var KEYS = { '1': 0, '2': 1, '3': 2, ' ': 2 };
     function typing(e) { return /^(TEXTAREA|INPUT|SELECT)$/.test(e.target.tagName); }
     document.addEventListener('keydown', function (e) {
-      if (typing(e) || e.ctrlKey || e.metaKey || e.altKey) return;
+      if (e.key === 'Escape' && !$('workshop').hidden) { openWorkshop(false); return; }
+      if (typing(e) || e.ctrlKey || e.metaKey || e.altKey || !$('workshop').hidden) return;
       if (e.key in KEYS) { e.preventDefault(); if (!e.repeat) press(KEYS[e.key]); }
       else if (e.key === 'ArrowRight') { e.preventDefault(); sim.knob++; }
       else if (e.key === 'ArrowLeft') { e.preventDefault(); sim.knob--; }

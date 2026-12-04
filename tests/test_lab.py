@@ -782,7 +782,9 @@ def _page():
     c.eval(FAKE_PAGE)
     chips = [{"id": p["id"], "title": p["title"], "subject": p["subject"], "featured": p["id"] in presets.FEATURED}
              for p in presets.PRESETS]
-    resp = {"/api/catalog": {"catalog": catalog.CATALOG, "presets": chips}}
+    resp = {"/api/catalog": {"catalog": catalog.CATALOG, "presets": chips},
+            "/api/make": {"design": server.design_of(presets.BY_ID[presets.FEATURED[0]]),
+                          "plan": server.normalize_plan(presets.BY_ID[presets.FEATURED[0]]), "source": "preset"}}
     for p in presets.PRESETS:
         resp["/api/preset/" + p["id"]] = {"plan": server.normalize_plan(p), "source": "preset"}
     c.eval("RESP = " + json.dumps(resp))
@@ -913,6 +915,48 @@ def test_every_scene_draws_cleanly_while_everything_moves():
     for p in presets.PRESETS:
         frames = json.loads(c.eval("drawAll")(json.dumps(server.normalize_plan(p)), 6, BUSY, 30))
         assert not [f for f in frames if f["err"]], p["id"]
+
+
+def _make(text: str) -> dict:
+    """POST /api/make, without a web server."""
+    import asyncio
+
+    class Req:
+        async def json(self):
+            return {"text": text}
+    return json.loads(asyncio.run(server.api_make(Req())).body)
+
+
+def test_make_picks_a_built_in_experiment_and_pairs_each_step_with_its_feedback():
+    for pid in presets.FEATURED:
+        p = presets.BY_ID[pid]
+        out = _make("Make me an experiment, today the children learn " + p["keys"][0])
+        d = out["design"]
+        assert d["title"] == p["title"] and out["plan"]["effects"]
+        assert [s["step"] for s in d["steps"]] == server.normalize_plan(p)["steps"]
+        for s in d["steps"]:
+            assert s["real"] and s["feedback"], (pid, s["step"])
+            assert all(f["channel"] in presets.CHANNELS and f["show"] for f in s["feedback"]), pid
+    assert "error" in _make("") and "error" in _make("zzzz qqqq")
+
+
+def test_page_make_panel_designs_then_makes():
+    c, pump, load = _page()
+    c.eval("fire('make', 'click')")
+    assert c.eval("els.workshop.hidden") is False
+    c.eval("els.text.value = 'today the class learns induction'; fire('go', 'click')")
+    pump()
+    assert c.eval("els.wsNotice.textContent") == ""
+    assert c.eval("els.said.children.length") == 1
+    assert c.eval("els.design.children.length") > 4
+    assert c.eval("els.ok.disabled") is False and c.eval("els.toBench.hidden") is True
+    c.eval("fire('ok', 'click'); frames(5)")
+    steps = presets.BY_ID[presets.FEATURED[0]]["steps"]
+    assert c.eval("els.build.children.length") == 1 + len(steps)      # a heading row, then one per step
+    assert c.eval("els.toBench.hidden") is False
+    assert c.eval("els.planBody.children.length") > 3                 # it runs on the bench
+    c.eval("fire('toBench', 'click')")
+    assert c.eval("els.workshop.hidden") is True
 
 
 if __name__ == "__main__":

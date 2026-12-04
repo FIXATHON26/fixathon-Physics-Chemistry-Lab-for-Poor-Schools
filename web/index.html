@@ -14,10 +14,55 @@
   <span id="boardState" class="pill">Simulator</span>
   <button id="connect" type="button">Connect board</button>
   <label class="check"><input id="soundOn" type="checkbox" checked> Laptop sound</label>
+  <button id="make" type="button" class="primary make">For teachers: make an experiment</button>
 </header>
 
+<!-- The teachers' Make panel: say briefly what the class learns today; the design appears on
+     the left; on OK the experiment is made, and each step appears on the right beside what
+     happens in a real lab and what the board does instead. -->
+<div id="workshop" class="workshop" role="dialog" aria-modal="true" aria-labelledby="wsTitle" hidden>
+  <div class="wsTop">
+    <h2 id="wsTitle">Make an experiment</h2>
+    <button id="mic" type="button" aria-pressed="false">
+      <svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><path fill="currentColor" d="M12 15a3.5 3.5 0 0 0 3.5-3.5v-6a3.5 3.5 0 0 0-7 0v6A3.5 3.5 0 0 0 12 15Zm6-3.5a1 1 0 1 0-2 0 4 4 0 0 1-8 0 1 1 0 1 0-2 0 6 6 0 0 0 5 5.9V20H8.5a1 1 0 1 0 0 2h7a1 1 0 1 0 0-2H13v-2.6a6 6 0 0 0 5-5.9Z"/></svg>
+      <span id="micLabel">Press and speak</span>
+    </button>
+    <select id="lang" aria-label="Speech language">
+          <option value="en-US">English</option>
+          <option value="zh-CN">中文</option>
+          <option value="es-ES">Español</option>
+          <option value="fr-FR">Français</option>
+          <option value="hi-IN">हिन्दी</option>
+          <option value="sw-KE">Kiswahili</option>
+          <option value="ar-EG">العربية</option>
+          <option value="pt-BR">Português</option>
+        </select>
+    <label class="check"><input id="speak" type="checkbox" checked> Read aloud</label>
+    <div class="spacer"></div>
+    <button id="wsClose" type="button">Close</button>
+  </div>
+  <div class="wsAsk">
+    <textarea id="text" rows="2" placeholder="Say it or type it, for example: Make me an experiment, the children learn titration today."></textarea>
+    <button id="go" type="button" class="primary">Send</button>
+  </div>
+  <p id="wsNotice" class="notice" hidden></p>
+  <div class="wsCols">
+    <section aria-labelledby="dTitle">
+      <h3 id="dTitle">1. The design</h3>
+      <ul id="said" class="said"></ul>
+      <div id="design" class="empty">Say what the class is learning today. The design appears here: what the board stands for, what the children do with their hands, and what they get back. Say more to change it.</div>
+      <button id="ok" type="button" class="primary" disabled>OK, make it</button>
+    </section>
+    <section aria-labelledby="bTitle">
+      <h3 id="bTitle">2. Steps and feedback</h3>
+      <div id="build" class="empty">After OK, every step appears here: what happens in a real lab, beside what the board and the page do instead.</div>
+      <button id="toBench" type="button" class="primary" hidden>Try it on the bench</button>
+    </section>
+  </div>
+</div>
+
 <main>
-  <!-- 1. Experiments: pick one and do it. Designing a new one is the teachers' corner below. -->
+  <!-- 1. Experiments: pick one and do it. -->
   <section id="ask" aria-label="Experiments">
     <h2 class="first">START HERE</h2>
     <div id="featured" class="library featured"></div>
@@ -29,30 +74,6 @@
     <div id="chips" class="library only-physics"></div>
     <p id="notice" class="notice" hidden></p>
 
-    <details id="teacher">
-      <summary>For teachers: design a new experiment</summary>
-      <p id="micHint" class="hint">Say or type what you want the class to try, for example "Show a flame test" or "Two magnets that push harder as they get closer". Claude sets it up on the board.</p>
-      <button id="mic" type="button" aria-pressed="false">
-        <svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><path fill="currentColor" d="M12 15a3.5 3.5 0 0 0 3.5-3.5v-6a3.5 3.5 0 0 0-7 0v6A3.5 3.5 0 0 0 12 15Zm6-3.5a1 1 0 1 0-2 0 4 4 0 0 1-8 0 1 1 0 1 0-2 0 6 6 0 0 0 5 5.9V20H8.5a1 1 0 1 0 0 2h7a1 1 0 1 0 0-2H13v-2.6a6 6 0 0 0 5-5.9Z"/></svg>
-        <span id="micLabel">Press and say it</span>
-      </button>
-      <textarea id="text" rows="3" placeholder="Or type it here…"></textarea>
-      <div class="row wrap">
-        <select id="lang" aria-label="Speech language">
-          <option value="en-US">English</option>
-          <option value="zh-CN">中文</option>
-          <option value="es-ES">Español</option>
-          <option value="fr-FR">Français</option>
-          <option value="hi-IN">हिन्दी</option>
-          <option value="sw-KE">Kiswahili</option>
-          <option value="ar-EG">العربية</option>
-          <option value="pt-BR">Português</option>
-        </select>
-        <label class="check"><input id="speak" type="checkbox" checked> Read reply aloud</label>
-        <div class="spacer"></div>
-        <button id="go" type="button" class="primary">Set it up</button>
-      </div>
-    </details>
   </section>
 
   <!-- 2. Bench: the whole experiment, drawn; under it, what the board in your hand shows -->

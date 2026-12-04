@@ -862,3 +862,78 @@ def match(text: str) -> dict | None:
         if s > score:
             best, score = p, s
     return best
+
+
+# For the teachers' "Make" panel: how each featured experiment was designed. `real_lab` is
+# the experiment in a school with a lab, `board_is` what the board stands for, and `steps`
+# pairs every step (same order as the preset's steps) with what happens in a real lab and
+# what the class gets instead: (channel, what it shows), channel one of lights, motor,
+# speaker, screen, page.
+CHANNELS = ["lights", "motor", "speaker", "screen", "page"]
+DESIGNS = {
+    "induction": {
+        "goal": "A current flows in a coil only while the magnetic flux through it is changing.",
+        "real_lab": "A bar magnet is pushed in and out of a coil of wire joined to a galvanometer; "
+                    "the needle swings one way going in, the other way coming out.",
+        "board_is": "The magnet. A book stands in for the coil.",
+        "steps": [
+            ("The magnet rests in the coil: the needle stays on zero.",
+             [("page", "galvanometer at 0, flux high but flat on the graph"), ("screen", "Coil current 0 mA")]),
+            ("Pushing in makes the needle swing; faster gives a bigger swing.",
+             [("page", "needle swings, current graph follows the slope of the flux"),
+              ("screen", "current in mA"), ("lights", "light runs round the edge the way the current flows")]),
+            ("Pulling out swings the needle the other way.",
+             [("page", "needle and current graph go negative"), ("lights", "the light runs the other way round")]),
+            ("Lenz's law: the coil's current makes a pole that opposes the motion; you feel the extra work.",
+             [("motor", "the board buzzes harder the bigger the current"), ("page", "the coil's near pole drawn N or S")]),
+            ("The field is stronger near the magnet: the same movement close up gives more current.",
+             [("page", "field lines crowd near the magnet, more lines cross the coil"), ("screen", "bigger mA close up")]),
+            ("A reversed magnet or more turns of wire change the direction and size of the current.",
+             [("page", "red/blue ends swap; turn count on the coil"), ("screen", "sign and size of the current")]),
+        ],
+    },
+    "lens": {
+        "goal": "A convex lens makes a sharp real image only at certain distances, given by 1/f = 1/u + 1/v.",
+        "real_lab": "A candle, a convex lens and a white screen on a metre rule; the lens is slid until "
+                    "the candle's image on the screen is sharp.",
+        "board_is": "The lens. A wall is the candle, a pencil on the floor marks the screen.",
+        "steps": [
+            ("Sliding the lens, the image on the screen comes into focus: enlarged and upside down.",
+             [("speaker", "beep at the sharp place"), ("motor", "a short buzz there"),
+              ("page", "the rays meet on the screen, the image is drawn inverted"), ("screen", "SHARP and the magnification")]),
+            ("A second sharp place nearer the candle gives a smaller image.",
+             [("speaker", "second beep"), ("page", "smaller inverted image, both places marked")]),
+            ("u and v are measured with a ruler; the two places swap them.",
+             [("page", "u and v written for both places")]),
+            ("Inside the focal length no image falls on the screen (a magnifying glass).",
+             [("page", "rays spread; the virtual image is drawn behind the lens"), ("lights", "a dim blur")]),
+            ("Ray diagram drawn in the exercise book.",
+             [("page", "the three principal rays drawn live as the lens moves")]),
+        ],
+    },
+    "titration": {
+        "goal": "At the endpoint the acid is exactly neutralised; near it, one drop changes the pH a lot.",
+        "real_lab": "Sodium hydroxide runs from a burette into hydrochloric acid with phenolphthalein, "
+                    "swirling the flask, until one drop leaves it permanently pink.",
+        "board_is": "The burette and its tap: tipping it opens the tap; shaking swirls the flask.",
+        "steps": [
+            ("The pupil predicts the endpoint volume from the concentrations.",
+             [("page", "burette full at 0.00 mL")]),
+            ("Base runs in quickly; the solution stays colourless.",
+             [("page", "the stream and the ions: each OH- meets an H+"), ("screen", "volume in mL"),
+              ("lights", "the flask's colour")]),
+            ("The pH barely changes far from the endpoint.",
+             [("page", "the pH curve stays flat")]),
+            ("Drop by drop with swirling: a pink cloud forms where each drop lands and fades, until one stays.",
+             [("speaker", "a click for each drop"), ("motor", "a small buzz as you swirl"),
+              ("page", "pink clouds that swirl away"), ("lights", "the flask turns pink at the end")]),
+            ("The burette is read and the result compared with the expected volume.",
+             [("page", "the verdict: how far past the endpoint"), ("speaker", "a tone at the endpoint")]),
+            ("Near 25 mL a single drop moves the pH by several units.",
+             [("page", "the steep part of the curve and the last drop's pH change")]),
+        ],
+    },
+}
+for _id, _d in DESIGNS.items():
+    assert len(_d["steps"]) == len(BY_ID[_id]["steps"]), _id
+    assert all(c in CHANNELS for _, fb in _d["steps"] for c, _ in fb), _id

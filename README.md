@@ -45,8 +45,25 @@ Chosen because they are the hardest to explain with chalk, and made with the mos
   one stays. A magnified view shows the ions: every OH⁻ meets an H⁺, which is why one
   drop at the end changes the pH so much. You get a verdict on how close you stopped.
 
-A small extra for teachers: type (or say) an experiment that is not in the list
-("show a flame test with copper") and Claude sets it up from the same building blocks.
+### For teachers: make an experiment
+
+The **For teachers: make an experiment** button (top right) opens the Make panel. The
+teacher presses the microphone and says briefly what the class learns today ("make me an
+experiment, the children learn titration today"); the speech is turned into text.
+
+- **Left: the design.** What the class should understand, what the experiment looks like
+  in a school with a lab, what the board stands for, what the children do with their
+  hands, how to set up. Saying more changes the design.
+- **OK, make it.** The experiment is made and starts on the bench.
+- **Right: steps and feedback.** Every step beside what happens at that moment in a real
+  lab and what the class gets instead: the light grid, the buzz, a sound, the small
+  screen, the drawing on the page.
+
+In this demo the design comes from the built-in experiments: what the teacher says picks
+the nearest one, and the three featured experiments carry the full step-by-step pairing
+of real lab and feedback ([presets.py](presets.py), `DESIGNS`). No Claude call is made.
+[server.py](server.py) also holds a Claude planner (`/api/plan`) that builds a new
+experiment from the same building blocks; the page does not use it yet.
 Everything else works offline from the built-in list.
 
 ## What the student's hands do
@@ -69,7 +86,7 @@ experiment that moves with the student's hands, big readouts and a live chart.
 ## How it works
 
 ```
- student picks an experiment ─────────────┐        (teacher asks for a new one ──► server.py ──► Claude)
+ student picks an experiment ─────────────┐        (teacher's Make panel ──► server.py: nearest built-in)
                                           ▼                                              │ plan
  board ◄── USB (Web Serial) ──► browser: effect engine, 30 frames a second ◄─────────────┘
  sensors in, lights / motor / speaker out      readouts, live chart, steps, on-screen simulator
@@ -89,8 +106,7 @@ experiment that moves with the student's hands, big readouts and a live chart.
 - **No board?** The page simulates one: sliders for the sensors, keys 1 / 2 / 3 for
   the buttons, arrow keys for the knob.
 
-The page is in English. A teacher's request can be typed in several languages, and
-Claude answers in the language it was asked in.
+The page is in English.
 
 ## The board
 
@@ -139,20 +155,16 @@ pip install -r requirements.txt
 # once per board, with the board on a USB data cable (first build downloads 2.4 GB)
 atech upload firmware
 
-# Claude credentials: either of
-ant auth login                 # browser sign-in
-export ANTHROPIC_API_KEY=...   # or an API key
-
 python server.py               # then open http://localhost:8000 in Chrome or Edge
 ```
 
 Chrome or Edge on a computer is required: the page uses Web Serial for the board.
-Claude credentials are only needed for the teachers' "design a new experiment" box
-(its speech input uses the browser's speech recognition, which sends the audio to the
-browser vendor's service). Without them all 42 built-in experiments still work.
+The Make panel's speech input uses the browser's speech recognition, which sends the
+audio to the browser vendor's service, so it needs the internet; typing works offline.
+No Claude credentials are needed.
 
-Settings: `LAB_MODEL` (default `claude-opus-5-5`), `LAB_EFFORT` (default `low`, for a
-quick answer to a teacher's request), `LAB_PORT`.
+Settings: `LAB_PORT`. For the unused Claude planner: `LAB_MODEL` (default
+`claude-opus-5-5`), `LAB_EFFORT` (default `low`).
 
 ## Tests
 
@@ -187,11 +199,11 @@ credentials at hand:
 
 | | |
 |---|---|
-| [server.py](server.py) | The page, the catalogue, and the Claude planner with its prompt |
+| [server.py](server.py) | The page, the catalogue, the Make panel's designs, and the Claude planner |
 | [catalog.py](catalog.py) | Every effect and its parameters: the one source of truth |
 | [presets.py](presets.py) | The 42 built-in experiments |
 | [web/engine.js](web/engine.js) | The effects: inputs in, one output frame out |
 | [web/scenes.js](web/scenes.js), `web/scenes-*.js` | The drawing of each experiment on the page |
 | [tools/preview.py](tools/preview.py) | Renders any experiment's drawing to a PNG, without a browser |
-| [web/app.js](web/app.js) | Experiment list, board connection, simulator, drawing, the teachers' box |
+| [web/app.js](web/app.js) | Experiment list, board connection, simulator, drawing, the Make panel |
 | [firmware/project.yaml](firmware/project.yaml) | The board firmware, for the [Atech SDK](https://pypi.org/project/atech/) |
