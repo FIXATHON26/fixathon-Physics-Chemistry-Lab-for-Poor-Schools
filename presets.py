@@ -870,7 +870,8 @@ def match(text: str) -> dict | None:
 PREDICT = {
     "pendulum": {"ask": "The string is 50 cm long. Predict the period T: the time for one swing there and back.",
                  "read": "Period T", "unit": "s"},
-    "free_fall": {"ask": "Predict how long the board takes to fall 30 cm.", "read": "Fall time t", "unit": "s"},
+    "free_fall": {"ask": "Predict how long the board takes to fall 30 cm, in milliseconds (1 s = 1000 ms).",
+                  "read": "Fall time t", "unit": "ms"},
     "friction": {"ask": "Predict the friction coefficient μ of your object on the book (between 0 and 1).",
                  "read": "Recorded μ", "unit": ""},
     "titration": {"ask": "The acid and the base have the same concentration. How many mL of base will "

@@ -1387,8 +1387,11 @@ def test_every_prediction_names_a_readout_its_experiment_shows():
     for pid, q in presets.PREDICT.items():
         plan = server.normalize_plan(presets.BY_ID[pid])
         assert plan["predict"] == {"ask": q["ask"], "read": q["read"], "unit": q["unit"]}
-        labels = {r["label"] for f in run(plan, 8)["frames"] for r in f["reads"]}
-        assert q["read"] in labels, (pid, q["read"], sorted(labels))
+        reads = [r for f in run(plan, 8)["frames"] for r in f["reads"]]
+        assert q["read"] in {r["label"] for r in reads}, (pid, q["read"], sorted({r["label"] for r in reads}))
+        # The prediction is written in the readout's own unit (a dimensionless one may carry a note instead).
+        units = {r["unit"] for r in reads if r["label"] == q["read"] and isinstance(r["value"], (int, float))}
+        assert not q["unit"] or units == {q["unit"]}, (pid, q["unit"], units)
 
 
 def test_page_predict_first_then_record_trials_in_the_notebook():
@@ -1400,15 +1403,15 @@ def test_page_predict_first_then_record_trials_in_the_notebook():
     assert c.eval("els.predRecord.disabled") is True                  # nothing to record before a prediction
     c.eval("els.predIn.value = 'abc'; fire('predLock', 'click')")
     assert c.eval("els.predRecord.disabled") is True
-    c.eval("els.predIn.value = '0.25'; fire('predLock', 'click')")
-    assert c.eval("els.predRecord.disabled") is False and "0.25" in c.eval("els.predLocked.textContent")
+    c.eval("els.predIn.value = '250'; fire('predLock', 'click')")
+    assert c.eval("els.predRecord.disabled") is False and "250" in c.eval("els.predLocked.textContent")
     c.eval("frames(5); fire('predRecord', 'click')")
     assert c.eval("els.predRows.children.length") == 0                # no fall measured yet
     c.eval("fire('doFall', 'click'); frames(90); fire('predRecord', 'click'); fire('predRecord', 'click')")
     assert c.eval("els.predRows.children.length") == 2 and c.eval("els.predBook.hidden") is False
     row = c.eval("JSON.stringify(els.predRows.children[0].children.map(function (td) { return td.textContent; }))")
     trial, predicted, measured, diff = json.loads(row)
-    assert trial == "1" and predicted == "0.25 s" and measured.endswith(" s") and float(measured[:-2]) > 0
+    assert trial == "1" and predicted == "250 ms" and measured.endswith(" ms") and float(measured[:-3]) > 0
     c.eval("fire('predAgain', 'click')")
     assert c.eval("els.predRecord.disabled") is True and c.eval("els.predRows.children.length") == 2
 

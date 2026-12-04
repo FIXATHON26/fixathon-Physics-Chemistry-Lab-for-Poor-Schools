@@ -100,7 +100,14 @@ experiment that moves with the student's hands, big readouts and a live chart.
 - **Real or simulated**: every experiment says which. A pendulum's period, a fall time,
   a slope angle and distance against time are measured. A flame, a magnet and every
   chemical are props that follow the real colours, numbers and laws, driven by what
-  the student's hands really do.
+  the student's hands really do. Every readout carries a tag: **measured** (straight
+  from a sensor), **calculated** (worked out from measured values), **simulated** (from
+  the model of a virtual object) or **set** (chosen with the knob or by the plan).
+- **Predict first.** Pendulum, free fall, friction, titration and the lens ask the
+  student to write down a number before starting. Each trial is then recorded in a
+  notebook beside the prediction, with the difference, and the class discusses why
+  they differ. (The predict / record / compare loop and the per-readout tags are ideas
+  from [TOGETHER Science](https://github.com/FIXATHON26/TOGETHER-Science).)
 - **The firmware is flashed once.** After that the page drives the board, so a new
   experiment starts in seconds and never needs a re-flash.
 - **No board?** The page simulates one: sliders for the sensors, keys 1 / 2 / 3 for
@@ -211,7 +218,11 @@ writes to the serial port against the firmware's grammar.
 
 Tried here: the firmware compiles; all tests pass; the server serves the page, the
 catalogue and the built-in experiments; every scene renders to a PNG with
-`tools/preview.py` (no browser needed), and the drawings were looked at that way.
+`tools/preview.py` (no browser needed), and the drawings were looked at that way; the
+page was opened in headless Chromium for the teachers' Make panel and the
+predict-first notebook. Real readings from a board (recorded by TOGETHER Science,
+`tests/fixtures/`) are replayed in the tests: a covered sensor reports 1-4 mm, which
+the page now treats as no reading.
 
 Not yet tried, because this was built without a board, a browser or Claude
 credentials at hand:

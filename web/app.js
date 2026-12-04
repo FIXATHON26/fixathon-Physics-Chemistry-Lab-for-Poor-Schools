@@ -512,7 +512,7 @@
     }
     var m = r.value, d = m - pred.value, u = pred.q.unit ? ' ' + pred.q.unit : '';
     var tr = el('tr');
-    [String(++pred.trials), pred.value + u, m.toFixed(r.digits) + u,
+    [String(++pred.trials), pred.value + u, m.toFixed(r.digits) + (r.unit ? ' ' + r.unit : ''),
      (d >= 0 ? '+' : '') + d.toFixed(r.digits) + u + (m !== 0 ? ' (' + (d / Math.abs(m) * 100 >= 0 ? '+' : '') + (d / Math.abs(m) * 100).toFixed(0) + '%)' : '')
     ].forEach(function (c) { tr.appendChild(el('td', null, c)); });
     $('predRows').appendChild(tr); $('predBook').hidden = false;
