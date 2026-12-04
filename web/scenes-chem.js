@@ -212,13 +212,21 @@
   // Left: the board as the burette, tipped by the real angle, over the conical flask.
   // Middle: a magnified circle of the flask, ions as dots. Right: the pH curve.
   // Bottom: the burette reading, the pH, and the verdict once the student stops.
-  var TI_N = 16;                                        // particles of the original acid (or base)
   var TI_BAND = { phenolphthalein: [8.2, 10], methyl_orange: [3.1, 4.4], bromothymol_blue: [6, 7.6], litmus: [4.5, 8.3] };
   var TI_COL = { 'H+': '#ff5252', 'OH-': '#448aff', 'H2O': '#cfe8ff', 'Na+': '#ffd54f', 'Cl-': '#69f0ae' };
   var TI = { st: null, t: -1, drops: 0, falling: [], phase: 0, conv: [], extra: [], nLeft: -1, nEx: -1 };
+  // The magnified circle. A big ion is the size its label needs; every particle, water included, fits
+  // inside that radius and jiggles at most TI_JIG from its slot, so slots two reaches apart never let
+  // two particles touch. How many slots fit in the circle sets how many particles are drawn.
+  var TI_R = 104, TI_RIM = 3, TI_ION = 10, TI_JIG = TI_ION / 4, TI_REACH = TI_ION + TI_JIG;
+  var TI_WATER = (function () {                         // O and two H, scaled to fit inside TI_ION
+    var parts = [[0, -0.15, 0.8], [-0.6, 0.45, 0.35], [0.6, 0.45, 0.35]], ext = 0, i;
+    for (i = 0; i < parts.length; i++) ext = Math.max(ext, Math.sqrt(parts[i][0] * parts[i][0] + parts[i][1] * parts[i][1]) + parts[i][2]);
+    return parts.map(function (q) { return [q[0] * TI_ION / ext, q[1] * TI_ION / ext, q[2] * TI_ION / ext]; });
+  })();
   var TI_SLOTS = (function () {                         // a fixed scatter of places in the magnified circle
-    var out = [], r = 91, d = 19, row = 0, x, y, i, j, k;
-    for (y = -r; y <= r; y += d * 0.866, row++) {
+    var out = [], d = 2 * TI_REACH, r = TI_R - TI_RIM / 2 - TI_REACH, row = 0, x, y, i, j, k;
+    for (y = -r; y <= r; y += d * Math.sqrt(3) / 2, row++) {
       for (x = -r + (row % 2 ? d / 2 : 0); x <= r; x += d) if (x * x + y * y <= r * r) out.push([x, y]);
     }
     for (i = out.length - 1; i > 0; i--) {              // repeatable shuffle, so species interleave
@@ -226,6 +234,9 @@
     }
     return out;
   })();
+  // particles of the original acid (or base): each brings a spectator ion, and at most two of the
+  // titrant's spectators, its own H+ (or OH-, later water) and one of titrant in excess come with it
+  var TI_N = Math.floor(TI_SLOTS.length / 5);
   function tiColor(ind, ph) {
     var E = root.LabEngine;
     return E && E.indicatorColor ? E.indicatorColor(ind, ph) : indCol(ind, ph);
@@ -238,18 +249,18 @@
     }
   }
   function tiIon(g, x, y, name, big, a) {
-    var r = big ? 10 : 7.5;
+    var r = big ? TI_ION : TI_ION * 0.75, i;
     g.globalAlpha = clamp(a == null ? 1 : a, 0, 1);
     if (name === 'H2O') {                               // a water molecule: O with two H
       g.fillStyle = TI_COL['H2O'];
-      g.beginPath(); g.arc(x - 7, y + 6, 4.5, 0, 2 * Math.PI); g.fill();
-      g.beginPath(); g.arc(x + 7, y + 6, 4.5, 0, 2 * Math.PI); g.fill();
-      g.beginPath(); g.arc(x, y - 1, 9, 0, 2 * Math.PI); g.fill();
-      text(g, 'H2O', x, y - 1, 9, '#10141a', 'center', true);
+      for (i = TI_WATER.length - 1; i >= 0; i--) {
+        g.beginPath(); g.arc(x + TI_WATER[i][0], y + TI_WATER[i][1], TI_WATER[i][2], 0, 2 * Math.PI); g.fill();
+      }
+      text(g, 'H2O', x, y + TI_WATER[0][1], TI_ION * 0.9, '#10141a', 'center', true);
     } else {
       g.fillStyle = TI_COL[name] || INK;
       g.beginPath(); g.arc(x, y, r, 0, 2 * Math.PI); g.fill();
-      text(g, name, x, y, big ? 10 : 8, '#10141a', 'center', true);
+      text(g, name, x, y, big ? TI_ION : TI_ION * 0.8, '#10141a', 'center', true);
     }
     g.globalAlpha = 1;
   }
@@ -259,6 +270,7 @@
     var v = Math.max(0, num(st.v, 0)), ph = clamp(num(st.ph, acid ? 1 : 13), 0, 14);
     var veq = num(st.veq, num(p.analyte_molar, 0.1) * num(p.analyte_ml, 25) / Math.max(1e-6, num(p.titrant_molar, 0.1)));
     var local = clamp(num(st.local, 0), 0, 1), swirl = clamp(num(st.swirl, 0), 0, 1), flow = Math.max(0, num(st.flow, 0));
+    var tap = st.tap || 'closed';                       // the engine's one reading of the tap
     var ions = st.ions || {}, left = clamp(num(ions.left, 1), 0, 1), excess = Math.max(0, num(ions.excess, 0));
     var tiltDeg = clamp(num(I.tilt, 0), 0, 90), drops = num(st.drops, 0);
     var tName = acid ? 'NaOH' : 'HCl', aName = acid ? 'HCl' : 'NaOH';
@@ -295,7 +307,7 @@
       g.strokeStyle = ACCENT; g.lineWidth = 2;
       g.beginPath(); g.arc(PX, PY, 60, -Math.PI / 2 - a, -Math.PI / 2); g.stroke();
     }
-    text(g, 'tilt ' + fx(Math.max(0, num(I.tilt, 0)), 0) + '°', PX + 18, 40, 16, tiltDeg > 20 ? ACCENT : DIM, 'left', true);
+    text(g, 'tilt ' + fx(tiltDeg, 0) + '°', PX + 18, 40, 16, tiltDeg > 20 ? ACCENT : DIM, 'left', true);
     g.save();
     g.translate(PX, PY); g.rotate(-a);
     var top = -12 - L, surf = top + L * clamp(v / 50, 0, 1);
@@ -309,13 +321,12 @@
       if (i % 2 === 0) text(g, i * 5, -16, ty, 10, DIM, 'right');
     }
     g.save(); g.translate(0, -12); g.rotate(open * Math.PI / 2);                  // the tap handle turns open
-    g.fillStyle = open > 0 ? ACCENT : '#8b95a3'; g.fillRect(-15, -3, 30, 6);
+    g.fillStyle = tap !== 'closed' ? ACCENT : '#8b95a3'; g.fillRect(-15, -3, 30, 6);
     g.restore();
     g.fillStyle = GLASS; g.beginPath(); g.arc(0, -12, 5, 0, 2 * Math.PI); g.fill();
     g.restore();
     line(g, PX, PY - 6, PX, PY + 24, GLASS, 4);                                // the jet
-    text(g, flow > 0.6 ? 'stream' : flow > 0.002 ? 'drop by drop' : 'tap closed', PX - 14, PY + 36, 13,
-         flow > 0.002 ? ACCENT : DIM, 'right', true);
+    text(g, tap === 'closed' ? 'tap closed' : tap, PX - 14, PY + 36, 13, tap !== 'closed' ? ACCENT : DIM, 'right', true);
 
     // ---- flask, liquid level rising a little with v
     var FX = 172, NT = 226, NB = 250, BB = 368, NW = 13, BW = 68;
@@ -359,7 +370,7 @@
 
     // ---- drops at the real rate; a thin stream when the tap is wide open
     var jet = PY + 25, land = ys;
-    if (flow > 0.6) {
+    if (tap === 'stream') {
       g.strokeStyle = rgb(acid ? [200, 228, 255] : [255, 230, 200], 0.9); g.lineWidth = 1.5 + 1.5 * clamp(flow, 0, 2);
       g.beginPath(); g.moveTo(FX, jet); g.lineTo(FX + wob * 0.3, land); g.stroke();
     }
@@ -369,7 +380,7 @@
       if (age < 0) { keep.push(TI.falling[i]); continue; }
       if (age < fall) {
         var q = age / fall, dy = jet + (land - jet) * q * q;
-        if (flow <= 0.6) {
+        if (tap !== 'stream') {
           g.fillStyle = rgb(acid ? [210, 235, 255] : [255, 235, 210], 0.95);
           g.beginPath(); g.moveTo(FX, dy - 7); g.quadraticCurveTo(FX + 5, dy, FX, dy + 4); g.quadraticCurveTo(FX - 5, dy, FX, dy - 7); g.fill();
         }
@@ -393,17 +404,17 @@
     g.fillStyle = rgb(bulk, 0.10); g.beginPath(); g.arc(CX, CY, R, 0, 2 * Math.PI); g.fill();
     text(g, 'INSIDE THE FLASK', CX, 22, 13, DIM, 'center', true);
     text(g, 'magnified', CX, 39, 11, DIM, 'center');
-    var nWater = TI_N - nLeft, nT = Math.min(2 * TI_N, nWater + nEx), sl = 0, cur;
-    function at(j, sp) {                                // slot j, gently jiggling
-      var q = TI_SLOTS[j % TI_SLOTS.length];
-      return [CX + q[0] + 2.5 * Math.sin(t * (1.3 + rnd(j) * 1.4) + j), CY + q[1] + 2.5 * Math.cos(t * (1.1 + rnd(j + 50)) + 2 * j) + (sp || 0)];
+    var nWater = TI_N - nLeft, nT = Math.min(2 * TI_N, nWater + nEx), cur;
+    function at(j) {                                    // slot j, jiggling no further than TI_JIG
+      var q = TI_SLOTS[j], a = t * (1.3 + rnd(j) * 1.4) + j, m = TI_JIG * (0.6 + 0.4 * Math.sin(t * (1.1 + rnd(j + 50)) + 2 * j));
+      return [CX + q[0] + m * Math.cos(a), CY + q[1] + m * Math.sin(a)];
     }
     var entry = [CX, CY - R + 8];
     for (k = 0; k < TI_N; k++) {                        // spectator ions of the flask
-      cur = at(16 + k); tiIon(g, cur[0], cur[1], spect, false, 0.6);
+      cur = at(TI_N + k); tiIon(g, cur[0], cur[1], spect, false, 0.6);
     }
     for (k = 0; k < nT; k++) {                          // spectator ions that came with the titrant
-      cur = at(32 + k); tiIon(g, cur[0], cur[1], tSpect, false, 0.6);
+      cur = at(2 * TI_N + k); tiIon(g, cur[0], cur[1], tSpect, false, 0.6);
     }
     for (k = 0; k < TI_N; k++) {                        // H+ (OH-) of the flask, or the water they made
       cur = at(k);
@@ -422,19 +433,19 @@
       }
     }
     for (k = 0; k < nEx; k++) {                         // titrant in excess: nothing left to meet
-      cur = at(64 + k);
+      cur = at(4 * TI_N + k);
       var ea = TI.extra[k] == null ? 99 : t - TI.extra[k], ef = clamp(ea / 0.5, 0, 1);
       tiIon(g, entry[0] + (cur[0] - entry[0]) * ef, entry[1] + (cur[1] - entry[1]) * ef, inn, true);
     }
-    g.strokeStyle = GLASS; g.lineWidth = 3; g.beginPath(); g.arc(CX, CY, R, 0, 2 * Math.PI); g.stroke();
-    // counts, and what they mean
-    var parts = [[hot + ' ' + nLeft, TI_COL[hot]], [inn + ' ' + nEx, TI_COL[inn]], ['H2O ' + nWater, TI_COL['H2O']]];
+    g.strokeStyle = GLASS; g.lineWidth = TI_RIM; g.beginPath(); g.arc(CX, CY, R, 0, 2 * Math.PI); g.stroke();
+    // counts, and what they mean (the solvent water is not drawn: only the water the reaction made)
+    var parts = [[hot + ' ' + nLeft, TI_COL[hot]], [inn + ' ' + nEx, TI_COL[inn]], ['H2O made ' + nWater, TI_COL['H2O']]];
     for (i = 0; i < parts.length; i++) text(g, parts[i][0], CX + (i - 1) * 78, 263, 15, parts[i][1], 'center', true);
     var msg = nLeft === TI_N ? inn + ' + ' + hot + ' → H2O' :
-      nLeft >= 3 ? 'each ' + inn + ' meets an ' + hot + ' → H2O' :
+      nLeft > 1 ? 'each ' + inn + ' meets an ' + hot + ' → H2O' :
       nLeft > 0 ? 'almost no ' + hot + ' left!' :
       nEx > 0 ? 'no ' + hot + ' left: extra ' + inn : 'all ' + hot + ' gone: neutral';
-    text(g, msg, CX, 280, 13, nLeft > 0 && nLeft < 3 ? ACCENT : DIM, 'center', true);
+    text(g, msg, CX, 280, 13, nLeft === 1 ? ACCENT : DIM, 'center', true);
 
     // ---- the pH curve, 0 to 50 mL
     var gx = 530, gy = 42, gw = 176, gh = 192, XM = 50;
@@ -461,34 +472,23 @@
       text(g, i, X(i), gy + gh + 11, 11, DIM, 'center');
     }
     text(g, 'mL of ' + tName + ' added', gx + gw / 2, gy + gh + 27, 12, DIM, 'center');
-    if (veq <= XM) {
+    if (st.done && veq <= XM) {                         // not before: the pupil predicts it, then finds it
       tiDash(g, X(veq), gy, X(veq), gy + gh, '#c9d2dd', 1.5, 5, 4);
       text(g, 'equivalence ' + fx(veq, 2) + ' mL', clamp(X(veq), gx + 52, gx + gw - 60), gy - 10, 11, INK, 'center');
     }
-    var hist = st.hist || [];
-    g.strokeStyle = ACCENT; g.lineWidth = 3; g.beginPath();
-    for (i = 0; i < hist.length; i++) {
-      var hv = num(hist[i] && hist[i][0], 0), hp = num(hist[i] && hist[i][1], ph);
-      if (i === 0) g.moveTo(X(hv), Y(hp)); else g.lineTo(X(hv), Y(hp));
-    }
-    g.lineTo(X(v), Y(ph)); g.stroke();
+    var model = root.LabEngine.titrationPh, n = Math.max(1, Math.ceil(X(v) - gx));   // one sample a pixel
+    g.strokeStyle = ACCENT; g.lineWidth = 3; g.beginPath(); g.moveTo(X(0), Y(model(p, 0)));
+    for (i = 1; i <= n; i++) g.lineTo(X(v * i / n), Y(model(p, v * i / n)));
+    g.stroke();
     g.fillStyle = rgb(bulk); g.beginPath(); g.arc(X(v), Y(ph), 7, 0, 2 * Math.PI); g.fill();
     g.strokeStyle = INK; g.lineWidth = 2; g.stroke();
 
     // ---- the readings: volume large, pH, what one drop does
-    var dropPh = null;                                  // pH one drop (0.05 mL) ago, from the curve
-    for (i = hist.length - 1; i > 0 && v >= 0.05; i--) {
-      if (num(hist[i - 1][0], 0) <= v - 0.05) {
-        var v0 = num(hist[i - 1][0], 0), v1 = num(hist[i][0], v), p0 = num(hist[i - 1][1], ph), p1 = num(hist[i][1], ph);
-        dropPh = v1 > v0 ? p0 + (p1 - p0) * clamp((v - 0.05 - v0) / (v1 - v0), 0, 1) : p0;
-        break;
-      }
-    }
     text(g, 'burette reading', 262, 298, 11, DIM, 'left');
     text(g, fx(v, 2) + ' mL', 262, 318, 30, INK, 'left', true);
     text(g, 'pH ' + fx(ph, 2), 420, 318, 24, rgb(mix(bulk, WHITE, 0.45)), 'left', true);
-    if (dropPh != null) {
-      var dp = ph - dropPh;
+    if (typeof st.phDrop === 'number') {                // the engine's pH one drop earlier
+      var dp = ph - st.phDrop;
       text(g, 'last drop:', 572, 298, 11, DIM, 'left');
       text(g, 'pH ' + (dp >= 0 ? '+' : '') + fx(dp, 2), 572, 318, 18, Math.abs(dp) > 1 ? ACCENT : INK, 'left', true);
     }
@@ -502,7 +502,8 @@
       text(g, head, 485, rest ? 348 : 356, rest ? 17 : 19, vc, 'center', true);
       if (rest) text(g, rest, 485, 366, 12, INK, 'center');
     } else {
-      msg2 = st.done ? 'The colour stays: endpoint. Stop and hold still' :
+      var said = String(st.endSaid || '');
+      msg2 = st.done ? said.charAt(0).toUpperCase() + said.slice(1) + ': endpoint. Hold still' :
         local > 0.3 ? 'Colour where the drops land: swirl it away' : '';
       if (msg2) text(g, msg2, 485, 356, 15, mcol, 'center', true);
     }
@@ -510,9 +511,9 @@
       vd ? 'Press the knob to refill the burette and try to get closer' :
       st.done ? 'Hold the board level and still: the result comes in a few seconds' :
       swirl > 0.05 ? 'Swirling: the tap stays shut while you shake' :
-      flow > 0.6 && v > veq - 4 ? 'Slow down! Tip back toward level for single drops' :
+      tap === 'stream' && v > veq - 4 ? 'Slow down! Tip back toward level for single drops' :
       local > 0.3 ? 'Shake the board gently to swirl the flask' :
-      flow > 0.002 ? 'Drops are going in: swirl after each one near the end' :
+      tap !== 'closed' ? 'Drops are going in: swirl after each one near the end' :
       v < 0.01 ? 'Tip the board to open the tap: a little for drops, more for a stream' :
                  'Tip the board to add more, shake it to swirl');
   };

@@ -413,11 +413,31 @@
     if (p.analyte === 'base') ph = 14 - ph;
     return clamp(ph, 0, 14);
   }
+  function sameColor(a, b) { return a[0] === b[0] && a[1] === b[1] && a[2] === b[2]; }
+  // The colour change a pupil stops at, from the indicator's own stops. An indicator marks the endpoint
+  // when its whole change spans fewer pH units than the jump one drop either side of equivalence makes,
+  // and the flask starts on a flat side of it. Then the endpoint is: from colourless, the first tint; to
+  // colourless, the colour gone; from one colour to another, the middle of the change, where the two
+  // colours are equal (pH = pKIn). Otherwise (universal: it changes all the way) the endpoint is the
+  // first titrant past equivalence.
+  function titrationEnd(p, veq) {
+    var T = IND[p.indicator] || IND.universal, up = p.analyte !== 'base', ph0 = titrationPh(p, 0);
+    var near = up ? T[0] : T[T.length - 1], far = up ? T[T.length - 1] : T[0];
+    var jump = Math.abs(titrationPh(p, veq + DROP_ML) - titrationPh(p, Math.max(0, veq - DROP_ML)));
+    var changed = 'the colour has changed for good';
+    if (Math.abs(far[0] - near[0]) >= jump || (up ? ph0 >= near[0] : ph0 <= near[0])) {
+      return { reached: function (c, ph, v) { return v > veq; }, said: changed };
+    }
+    var from = hex(near[1]), to = hex(far[1]), clear = hex(CLEAR), mid = (near[0] + far[0]) / 2;
+    if (sameColor(from, clear)) return { reached: function (c) { return !sameColor(c, from); }, said: 'the colour stays' };
+    if (sameColor(to, clear)) return { reached: function (c) { return sameColor(c, to); }, said: 'the colour is gone for good' };
+    return { reached: function (c, ph) { return up ? ph > mid : ph < mid; }, said: changed };
+  }
   impl.titration = function (F) {
     var p = F.p, st = F.st, I = F.I, O = F.O;
     if (st.zero == null || I.press[3]) {
       st.zero = I.knob; st.max = 0; st.tilted = 0; st.drops = 0; st.dropAcc = 0; st.local = 0;
-      st.done = false; st.lastAdd = -1e9; st.judged = false; st.verdict = null; st.hist = [[0, titrationPh(p, 0)]];
+      st.done = false; st.lastAdd = -1e9; st.judged = false; st.verdict = null;
     }
     // a swirl: hold the shake level for a moment, it passes through rest twice a cycle
     st.swirl = Math.max(clamp((I.adev - 0.15) / 0.6, 0, 1), (st.swirl || 0) * Math.exp(-F.dt * 5));
@@ -434,6 +454,7 @@
     if (v >= BURETTE_ML - 1e-9 && I.tilt > 20) F.say('The burette is empty: press the knob to refill', 2);
     if (added > 0) {
       st.lastAdd = F.t;
+      if (st.judged) { st.judged = false; st.verdict = null; }   // more titrant: judge the new volume
       st.dropAcc += added;
       var n = Math.floor(st.dropAcc / DROP_ML);
       if (n > 0) { st.dropAcc -= n * DROP_ML; st.drops += n; O.clicks += Math.min(n, 3); O.buzz(0.12); }
@@ -446,30 +467,31 @@
     var c = mix(bulk, spot, st.local * 0.9);
     O.fill(c, 1);
     if (added > 0) O.add(1, WHITE, 0.6);              // the drop falling in at the top
-    if (st.hist.length === 0 || v - st.hist[st.hist.length - 1][0] > 0.02) {
-      st.hist.push([v, ph]);
-      if (st.hist.length > 600) st.hist.splice(1, 1);
-    }
-    if (!st.done && v >= veq) {
-      st.done = true; O.beep(880, 150); O.beep(1320, 200);
-      F.say('Endpoint reached at ' + v.toFixed(2) + ' mL: the colour stays', 6);
+    var end = titrationEnd(p, veq);
+    if (!st.done && end.reached(bulk, ph, v)) {
+      st.done = true; st.endSaid = end.said;
+      O.beep(880, 150); O.beep(1320, 200);
+      F.say('Endpoint reached at ' + v.toFixed(2) + ' mL: ' + st.endSaid, 6);
     }
     // stopped for 4 s after the endpoint: how close was it?
     if (st.done && !st.judged && F.t - st.lastAdd > 4) {
       st.judged = true;
-      var over = v - veq;
-      st.verdict = over <= 0.1 ? 'Excellent: stopped ' + over.toFixed(2) + ' mL past the equivalence point'
-        : over <= 1 ? 'Good: ' + over.toFixed(2) + ' mL past the equivalence point'
-        : 'Overshot by ' + over.toFixed(1) + ' mL: start again (knob press) and slow down near the end';
+      var over = v - veq, d = Math.abs(over), where = ' mL ' + (over < 0 ? 'before' : 'past') + ' the equivalence point';
+      st.verdict = d <= 0.1 ? 'Excellent: stopped ' + d.toFixed(2) + where
+        : d <= 1 ? 'Good: ' + d.toFixed(2) + where
+        : over > 0 ? 'Overshot by ' + over.toFixed(1) + ' mL: start again (knob press) and slow down near the end'
+        : 'Early by ' + d.toFixed(1) + ' mL: this indicator changes colour before the equivalence point';
       F.say(st.verdict, 10);
     }
     st.v = v; st.ph = ph; st.veq = veq; st.flow = flow;
+    st.phDrop = v >= DROP_ML ? titrationPh(p, v - DROP_ML) : null;          // the pH one drop earlier
+    st.tap = flow > 0.6 ? 'stream' : flow > 0 ? 'drop by drop' : 'closed';
     var nA = p.analyte_molar * p.analyte_ml, nT = p.titrant_molar * v;      // mmol
     st.ions = { left: Math.max(0, nA - nT) / nA, excess: Math.max(0, nT - nA) / nA, water: Math.min(nA, nT) / nA };
     O.read('Titrant added', v, 'mL', 2);
     O.read('pH', ph, '', 2);
-    O.read('Expected endpoint', veq, 'mL', 1);
-    O.read('Tap', flow > 0.6 ? 'stream' : flow > 0.005 ? 'drop by drop' : 'closed');
+    if (st.done) O.read('Expected endpoint', veq, 'mL', 1);
+    O.read('Tap', st.tap);
     if (st.verdict) O.read('Result', st.verdict);
     O.plot('pH', ph);
     O.screen('Burette', v.toFixed(2) + 'mL', st.local > 0.3 && !st.done ? 'swirl to mix (shake)' : 'pH ' + ph.toFixed(1),
@@ -1642,5 +1664,5 @@
     return eng;
   }
 
-  root.LabEngine = { create: create, impl: impl, hex: hex, indicatorColor: indicatorColor, ELEMENTS: ELEMENTS };
+  root.LabEngine = { create: create, impl: impl, hex: hex, indicatorColor: indicatorColor, titrationPh: titrationPh, ELEMENTS: ELEMENTS };
 })(typeof window !== 'undefined' ? window : globalThis);
