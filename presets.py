@@ -343,6 +343,43 @@ PRESETS = [
         "Motion graphs are ready. Point the board at a wall and walk.",
     ),
     _plan(
+        "depth", ["depth picture", "64 pixels", "time of flight", "lidar", "3d camera", "how sensors see",
+                  "深度", "激光雷达"],
+        "Seeing with 64 pixels", "physics",
+        "The distance sensor measures 64 distances at once, in an 8 x 8 square: a picture made of distances "
+        "instead of colours. Hold hands, books and shapes in front of it and find out what it can and cannot see.",
+        "A real measurement: each of the 64 numbers is a distance the sensor measured with infrared light, 15 times "
+        "a second. With no board connected the page makes up a picture (a wall and a ball moved by the sliders) "
+        "and says so.",
+        ["Stand the board on a table about 60 cm from a plain wall, distance sensor facing the wall; prop it on "
+         "books so it stays still.",
+         "Have ready: a ruler or tape measure, a book, a small object (an eraser, a cup), a dark cloth and a "
+         "small mirror if you have one.",
+         "One student works in front of the sensor; the others watch the picture on the page."],
+        [("distance", "The 64 distances of the depth picture")],
+        [("depth_image", "always", {}, "the 8 x 8 picture with the mm in each zone, nearer = brighter")],
+        ["Measure from the sensor to the wall with the ruler. Find the zone in the middle of the picture: does it "
+         "agree? Do the zones at the corners read the same, or a little more?",
+         "Hold a flat hand 20 cm in front of the sensor, then a fist, then two fingers. Which zones change each "
+         "time? Count the zones in front of the wall.",
+         "Stand a book 30 cm in front of the sensor and put the eraser behind it. Can the sensor see the eraser? "
+         "Move the eraser out from behind the book.",
+         "Hold the dark cloth in front of the sensor, then the mirror tilted at an angle. Which zones show no "
+         "reading (grey with a cross)?",
+         "Guessing game: one student holds a shape the group cannot see (a cup, a box, a hand making a letter). "
+         "The others look only at the picture and guess what it is."],
+        "The sensor sends out pulses of invisible infrared light and times how long they take to come back: "
+        "distance = speed of light × time ÷ 2. It has 64 small receivers in an 8 × 8 square, each looking in a "
+        "slightly different direction, so it measures 64 distances at once. Each zone reports only the nearest "
+        "surface in its direction, so whatever is hidden behind that surface is not in the picture. When too "
+        "little light comes back (a surface too far, too dark, or shiny and tilted so it sends the light "
+        "elsewhere) the zone has no reading. Robot vacuum cleaners and some phone cameras use the same idea.",
+        ["Why does your hand cover more zones at 10 cm than at 50 cm?",
+         "Why can a picture of distances not show what is behind the book?",
+         "Would a sensor with more zones have helped in the guessing game? Why?"],
+        "Seeing with 64 pixels is ready. Point the board at a wall and put your hand in front of it.",
+    ),
+    _plan(
         "friction", ["friction", "coefficient", "摩擦"],
         "Friction on a slope", "physics",
         "Put the board on a book with an eraser beside it and slowly lift one end of the book. At the angle "
@@ -866,6 +903,7 @@ HANDS = {
     "waves": "turn", "lever": "press, slide", "buoyancy": "lower", "induction": "push in, pull out, feel it push back", "generator": "spin",
     "electromagnet": "turn, press, feel", "lens": "slide to focus", "refraction": "tilt", "projectile": "aim, fire",
     "newton2": "turn, press", "spring_mass": "bounce", "specific_heat": "press, watch",
+    "depth": "point, hold shapes, guess",
 }
 
 

@@ -37,6 +37,7 @@ code:
     static uint8_t lab_mode = 0;                      // 0 off, 1 north pole, 2 south pole
     static unsigned long lab_host_at = 0;             // last output frame from the website
     static bool lab_host_seen = false;
+    static bool lab_zones = false;                    // fx token z1: the 8 x 8 depth picture is on
 
     static int lab_nib(char c) {
       if (c >= '0' && c <= '9') return c - '0';
@@ -69,7 +70,8 @@ code:
     }
   setup: |
     // 4 x 4 zones range at 30 Hz, twice the default 8 x 8 (15 Hz): a swing, a push or
-    // a pour is sampled twice as finely. Only the nearest distance is used.
+    // a pour is sampled twice as finely. Only the nearest distance is used, except while
+    // the page asks for the depth picture (fx token z1, below).
     if (dist_ok) dist.setGridMode(VL53L5CX_Sensor::GRID_4X4);
     led.clear();
     led.show();
@@ -137,12 +139,38 @@ code:
         lab_presses[0], lab_presses[1], lab_presses[2], (int)lab_mode, (unsigned long)millis());
     }
 
+    // The depth picture (fx token z1): a second line, key "z", value = the 64 zone distances
+    // in mm, zone = row * 8 + col, 0 = no reading. The sensor ranges 8 x 8 at 15 Hz, so at
+    // most 15 lines a second, and only once the sensor has switched mode and has a frame.
+    static unsigned long lab_zones_last = 0;
+    if (lab_zones && dist_ok && dist.zoneCount() == 64 && dist.isReady() && millis() - lab_zones_last >= 67) {
+      lab_zones_last = millis();
+      int16_t zb[64];
+      dist.getDistanceGrid(zb);
+      char zl[448];                                   // 68 + 64 x 4 digits + 63 commas + 4 < 448
+      int n = snprintf(zl, sizeof zl, "{\"type\":\"event\",\"payload\":{\"event_type\":\"sensor\",\"key\":\"z\",\"value\":[");
+      for (int k = 0; k < 64; k++) {
+        int d = zb[k];
+        if (d < 0 || d > 4000) d = 0;                 // 32767 = nothing in range: no reading
+        n += snprintf(zl + n, sizeof zl - n, k ? ",%d" : "%d", d);
+      }
+      n += snprintf(zl + n, sizeof zl - n, "]}}\n");
+      // Up to 391 bytes, several USB packets: the project's 5 ms TX timeout
+      // (atech_tx_timeout_ms) could cut it while the laptop is slow to read, and a cut line
+      // is lost. Give this one line 50 ms, as the SDK's camera module does for its frames,
+      // then put the project's timeout back. With no program reading, that costs 50 ms once.
+      Serial.setTxTimeoutMs(50);
+      Serial.write((const uint8_t *)zl, n);
+      Serial.setTxTimeoutMs(atech_tx_timeout_ms);
+    }
+
     // One action carries a whole output frame: tokens separated by ';'.
     //   p<54 hex>    the 9 pixels, RRGGBB each    t<hz>,<ms>  tone (hz < 20 = stop)
     //   m<speed>     motor, -255..255             r<RRGGBB>   knob ring colour
     //   b<n><RRGGBB> light of button n (1-2)      v<0..1>     speaker volume
     //   d<RRGGBB><LL>|<title>|<big line>|<note>   the small screen: vessel colour,
     //                vessel level 00..99, three lines of plain text (no ; or |)
+    //   z1 / z0      the depth picture on (8 x 8 zones, 15 Hz, a "z" line) / off (4 x 4, 30 Hz)
     if (atech_action == "fx") {
       lab_host_at = millis();
       lab_host_seen = true;
@@ -170,6 +198,12 @@ code:
           int r = lab_byte(a, 1), g = lab_byte(a, 3), bl = lab_byte(a, 5);
           if (a[0] == '1') lab_button_light(b1, r, g, bl);
           else if (a[0] == '2') lab_button_light(b2, r, g, bl);
+        } else if (c == 'z') {
+          bool on = a.toInt() == 1;
+          if (on != lab_zones) {                      // a mode change restarts the sensor: only on a change
+            lab_zones = on;
+            if (dist_ok) dist.setGridMode(on ? VL53L5CX_Sensor::GRID_8X8 : VL53L5CX_Sensor::GRID_4X4);
+          }
         } else if (c == 'v') {
           spk.setVolume(constrain(a.toFloat(), 0.0f, 1.0f));
         } else if (c == 'd' && a.length() >= 9) {

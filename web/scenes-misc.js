@@ -776,4 +776,73 @@
     U.text(g, 'speaker in the board', 560, 220, 12, DIM, 'center');
     U.hint(g, W, H, s.on ? 'Listen to the board' : 'Switch it on with its button to play the sound');
   };
+  // Seeing with 64 pixels: the distance sensor's 8 x 8 zones, each coloured by its distance
+  // (nearer = brighter, the colours of the light grid) with the mm written in it. A zone with
+  // no reading is grey with a cross: neither near nor far. Zones in front of the wall are
+  // outlined. s: {zones: [64 mm or null] | null, lo, hi, none, near: [zone], wall, sim}
+  K.depth_image = function (g, W, H, s, t, O) {
+    var Z = s.zones, color = root.LabEngine.depthColor, CELL = 40, x0 = 40, y0 = 44, i;
+    var lo = s.lo, hi = s.hi, near = {};
+    (s.near || []).forEach(function (z) { near[z] = true; });
+    function k(d) { return hi > lo ? (hi - d) / (hi - lo) : 1; }
+    function noReading(x, y, w) {
+      g.fillStyle = '#2b3038'; g.fillRect(x, y, w, w);
+      U.line(g, x + 7, y + 7, x + w - 7, y + w - 7, DIM, 2);
+      U.line(g, x + w - 7, y + 7, x + 7, y + w - 7, DIM, 2);
+    }
+    U.text(g, 'WHAT THE SENSOR SEES: 8 x 8 ZONES', x0, 24, 12, DIM, 'left', true);
+    if (s.sim) U.text(g, 'SIMULATED', x0 + 8 * CELL, 24, 12, ACCENT, 'right', true);
+    for (i = 0; i < 64; i++) {
+      var x = x0 + (i % 8) * CELL, y = y0 + Math.floor(i / 8) * CELL, d = Z ? Z[i] : null;
+      if (!Z) { g.strokeStyle = LINE; g.lineWidth = 1; g.strokeRect(x + 1, y + 1, CELL - 2, CELL - 2); continue; }
+      if (d == null) { noReading(x + 1, y + 1, CELL - 2); continue; }
+      var kk = k(d);
+      g.fillStyle = U.rgb(color(kk)); g.fillRect(x + 1, y + 1, CELL - 2, CELL - 2);
+      U.text(g, Math.round(d), x + CELL / 2, y + CELL / 2, d >= 1000 ? 11 : 12, kk > 0.55 ? '#10141a' : INK, 'center', true);
+    }
+    if (Z) {                                             // outline what stands in front of the wall
+      g.strokeStyle = '#ffffff'; g.lineWidth = 2;
+      for (i = 0; i < 64; i++) if (near[i]) g.strokeRect(x0 + (i % 8) * CELL + 3, y0 + Math.floor(i / 8) * CELL + 3, CELL - 6, CELL - 6);
+    } else {
+      U.text(g, 'Waiting for the depth picture', x0 + 4 * CELL, y0 + 4 * CELL - 10, 15, INK, 'center', true);
+      U.text(g, 'from the board…', x0 + 4 * CELL, y0 + 4 * CELL + 12, 15, INK, 'center', true);
+    }
+
+    // the legend: the colour scale of this picture in mm, then the two marks
+    var lx = 400, ly = 60, lh = 200, n = 24;
+    U.text(g, 'DISTANCE', lx, 24, 12, DIM, 'left', true);
+    if (Z && lo != null) {
+      for (i = 0; i < n; i++) { g.fillStyle = U.rgb(color(1 - i / (n - 1))); g.fillRect(lx, ly + i * lh / n, 22, lh / n + 1); }
+      U.text(g, Math.round(lo) + ' mm', lx + 30, ly + 4, 13, INK, 'left', true);
+      U.text(g, 'nearer, brighter', lx + 30, ly + 22, 11, DIM);
+      if (hi > lo) {
+        U.text(g, Math.round((lo + hi) / 2) + ' mm', lx + 30, ly + lh / 2, 13, INK, 'left', true);
+        U.text(g, Math.round(hi) + ' mm', lx + 30, ly + lh - 4, 13, INK, 'left', true);
+        U.text(g, 'farther, darker', lx + 30, ly + lh - 22, 11, DIM);
+      }
+    } else {
+      g.strokeStyle = LINE; g.lineWidth = 1; g.strokeRect(lx, ly, 22, lh);
+      U.text(g, 'no distances', lx + 30, ly + 4, 13, DIM);
+    }
+    noReading(lx, 282, 22);
+    U.text(g, 'no reading: too near, too far,', lx + 30, 287, 12, INK);
+    U.text(g, 'too dark or shiny', lx + 30, 302, 12, INK);
+    g.fillStyle = U.rgb(color(1)); g.fillRect(lx, 320, 22, 22);
+    g.strokeStyle = '#ffffff'; g.lineWidth = 2; g.strokeRect(lx + 3, 323, 16, 16);
+    U.text(g, s.wall != null && (s.near || []).length ? 'in front of the wall (' + Math.round(s.wall) + ' mm)' : 'in front of the wall',
+           lx + 30, 331, 12, INK);
+
+    // what the readouts say, large
+    var rx = 590;
+    U.text(g, 'Nearest zone', rx, 70, 13, DIM, 'left', true);
+    U.text(g, !Z ? '--' : lo != null ? Math.round(lo) + ' mm' : 'none', rx, 96, 24, ACCENT, 'left', true);
+    U.text(g, 'In front of the wall', rx, 140, 13, DIM, 'left', true);
+    U.text(g, Z ? (s.near || []).length + ' zones' : '--', rx, 166, 24, INK, 'left', true);
+    U.text(g, 'No reading', rx, 210, 13, DIM, 'left', true);
+    U.text(g, Z ? s.none + ' zones' : '--', rx, 236, 24, INK, 'left', true);
+
+    U.hint(g, W, H, !Z ? 'Connect the board: its distance sensor sends the picture 15 times a second' :
+      s.sim ? 'Simulated: the Distance slider moves the wall, the two Tilt sliders move a ball in front of it' :
+      'Each square is one zone: the distance to the nearest surface in that direction');
+  };
 })(typeof window !== 'undefined' ? window : globalThis);
