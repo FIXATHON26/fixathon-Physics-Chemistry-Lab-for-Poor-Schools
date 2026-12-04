@@ -135,6 +135,16 @@ details summary { cursor: pointer; color: var(--dim); font-size: 13px; font-weig
 .sliders .row { grid-column: 1 / -1; }
 .sliders label.live input { opacity: .45; pointer-events: none; }
 
+/* predict first */
+.predict { border: 1px solid #4a3b10; background: #1c1a12; border-radius: 12px; padding: 12px 14px; margin-bottom: 14px; }
+.predict h3 { margin-top: 0; }
+.predict input { width: 110px; background: #10141a; border: 1px solid var(--line); border-radius: 8px; padding: 6px 8px; font-size: 18px; }
+.predict .row { margin-bottom: 8px; flex-wrap: wrap; }
+.predict .locked { font-size: 17px; font-weight: 700; color: var(--accent); }
+.book { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; font-size: 14px; }
+.book th { text-align: left; color: var(--dim); font-weight: 600; font-size: 12px; border-bottom: 1px solid var(--line); padding: 4px 6px; }
+.book td { padding: 4px 6px; border-bottom: 1px solid #222833; }
+
 /* plan */
 #planBody.empty { color: var(--dim); }
 #planBody h2.title { font-size: 20px; color: var(--ink); letter-spacing: 0; margin: 0 0 6px; }

@@ -135,6 +135,26 @@
 
   <!-- 3. Plan -->
   <section id="plan" aria-label="Plan">
+    <!-- Predict first, then measure: each trial goes in the notebook beside the prediction. -->
+    <div id="predict" class="predict" hidden>
+      <h3>Predict first</h3>
+      <p id="predAsk"></p>
+      <div class="row">
+        <input id="predIn" type="number" step="any" inputmode="decimal" aria-label="Your prediction">
+        <span id="predUnit" class="muted"></span>
+        <button id="predLock" type="button" class="primary">Lock in my prediction</button>
+      </div>
+      <p id="predLocked" class="locked" hidden></p>
+      <div class="row">
+        <button id="predRecord" type="button" disabled>Record this trial</button>
+        <button id="predAgain" type="button" class="small" hidden>New prediction</button>
+      </div>
+      <p id="predMsg" class="muted"></p>
+      <table id="predBook" class="book" hidden>
+        <thead><tr><th>Trial</th><th>Predicted</th><th>Measured</th><th>Difference</th></tr></thead>
+        <tbody id="predRows"></tbody>
+      </table>
+    </div>
     <div id="planBody" class="empty">
       <p>Pick an experiment on the left.</p>
       <p>Then do it with your hands: move the board, tilt it, swing it, turn the knob, press the buttons. The steps will appear here.</p>

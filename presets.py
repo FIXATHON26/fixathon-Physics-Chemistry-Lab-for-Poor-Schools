@@ -864,6 +864,23 @@ def match(text: str) -> dict | None:
     return best
 
 
+# Predict first, then measure: the student writes down a number before doing the experiment,
+# then records each trial beside it (an idea from TOGETHER Science). `read` is the label of
+# the readout the trial records, so the prediction is compared with what was measured.
+PREDICT = {
+    "pendulum": {"ask": "The string is 50 cm long. Predict the period T: the time for one swing there and back.",
+                 "read": "Period T", "unit": "s"},
+    "free_fall": {"ask": "Predict how long the board takes to fall 30 cm.", "read": "Fall time t", "unit": "s"},
+    "friction": {"ask": "Predict the friction coefficient μ of your object on the book (between 0 and 1).",
+                 "read": "Recorded μ", "unit": ""},
+    "titration": {"ask": "The acid and the base have the same concentration. How many mL of base will "
+                         "neutralise the 25 mL of acid?", "read": "Titrant added", "unit": "mL"},
+    "lens": {"ask": "f = 10 cm and the screen is 45 cm from the candle. How far from the candle is the lens "
+                    "at the nearer sharp place?", "read": "Object distance u", "unit": "cm"},
+}
+for _id, _p in PREDICT.items():
+    BY_ID[_id]["predict"] = _p
+
 # For the teachers' "Make" panel: how each featured experiment was designed. `real_lab` is
 # the experiment in a school with a lab, `board_is` what the board stands for, and `steps`
 # pairs every step (same order as the preset's steps) with what happens in a real lab and

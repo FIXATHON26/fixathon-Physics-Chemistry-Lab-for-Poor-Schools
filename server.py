@@ -247,8 +247,16 @@ def normalize_plan(raw: dict) -> dict:
         "steps": _strings(raw.get("steps")),
         "explanation": str(raw.get("explanation") or ""),
         "questions": _strings(raw.get("questions"), 4),
+        "predict": _predict(raw.get("predict")),
         "spoken_reply": str(raw.get("spoken_reply") or ""),
     }
+
+
+def _predict(q) -> dict | None:
+    """A predict-first question tied to one readout, or None."""
+    if not isinstance(q, dict) or not str(q.get("ask") or "").strip() or not str(q.get("read") or "").strip():
+        return None
+    return {"ask": str(q["ask"]), "read": str(q["read"]), "unit": str(q.get("unit") or "")}
 
 
 def offline_plan(text: str) -> tuple[dict | None, str]:

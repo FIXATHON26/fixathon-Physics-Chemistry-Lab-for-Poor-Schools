@@ -339,6 +339,7 @@
       });
     }
     O.reads.forEach(function (r, k) { readNodes[k][0].textContent = fmt(r); readNodes[k][1].textContent = r.unit; });
+    lastReads = O.reads;
 
     $('oDist').textContent = I.dist == null ? 'no target' : Math.round(I.dist) + ' mm';
     $('oRoll').textContent = I.roll.toFixed(0) + '°';
@@ -471,6 +472,51 @@
     }
   }
 
+  // ------------------------------------------------------ predict first
+  // The student writes a number down before doing the experiment, then records each trial
+  // beside it: the readout named in plan.predict.read, at the moment they press Record.
+  var lastReads = [], pred = null;
+
+  function setupPredict(q) {
+    pred = q ? { q: q, value: null, trials: 0 } : null;
+    $('predict').hidden = !q;
+    $('predRows').textContent = ''; $('predBook').hidden = true;
+    if (!q) return;
+    $('predAsk').textContent = q.ask;
+    $('predUnit').textContent = q.unit;
+    lockPrediction(false);
+  }
+
+  function lockPrediction(on) {
+    $('predIn').hidden = on; $('predUnit').hidden = on; $('predLock').hidden = on;
+    $('predLocked').hidden = !on; $('predRecord').disabled = !on; $('predAgain').hidden = !on;
+    $('predMsg').textContent = on ? 'Now do the experiment, then press Record this trial.' : '';
+    if (!on) { $('predIn').value = ''; pred.value = null; }
+  }
+
+  function lockIn() {
+    var v = parseFloat($('predIn').value);
+    if (!pred || !isFinite(v)) { $('predMsg').textContent = 'Write a number first.'; return; }
+    pred.value = v;
+    $('predLocked').textContent = 'You predicted: ' + v + (pred.q.unit ? ' ' + pred.q.unit : '');
+    lockPrediction(true);
+  }
+
+  function recordTrial() {
+    if (!pred || pred.value == null) return;
+    var r = lastReads.filter(function (x) { return x.label === pred.q.read; })[0];
+    if (!r || typeof r.value !== 'number' || !isFinite(r.value)) {
+      $('predMsg').textContent = 'No measurement yet: do the experiment first.'; return;
+    }
+    var m = r.value, d = m - pred.value, u = pred.q.unit ? ' ' + pred.q.unit : '';
+    var tr = el('tr');
+    [String(++pred.trials), pred.value + u, m.toFixed(r.digits) + u,
+     (d >= 0 ? '+' : '') + d.toFixed(r.digits) + u + (m !== 0 ? ' (' + (d / Math.abs(m) * 100 >= 0 ? '+' : '') + (d / Math.abs(m) * 100).toFixed(0) + '%)' : '')
+    ].forEach(function (c) { tr.appendChild(el('td', null, c)); });
+    $('predRows').appendChild(tr); $('predBook').hidden = false;
+    $('predMsg').textContent = 'Recorded. Why might the measurement differ from your prediction? Do another trial, or make a new prediction.';
+  }
+
   function loadPlan(p, source) {
     plan = p;
     eng.load(p);
@@ -478,6 +524,7 @@
     if (board.last) board.knob0 = board.last.knob;
     chart.series = {}; chart.order = []; readKey = ''; $('reads').textContent = '';
     renderPlan(p, source);
+    setupPredict(p.predict);
     if (planUsesMic(p) && !micOn) { $('useMic').checked = true; micStart(); }
   }
 
@@ -656,6 +703,10 @@
     $('empty').addEventListener('click', function () { eng.resetLab(); });
     $('mic').addEventListener('click', toggleListen);
     $('go').addEventListener('click', submit);
+    $('predLock').addEventListener('click', lockIn);
+    $('predRecord').addEventListener('click', recordTrial);
+    $('predAgain').addEventListener('click', function () { lockPrediction(false); });
+    $('predIn').addEventListener('keydown', function (e) { if (e.key === 'Enter') { e.preventDefault(); lockIn(); } });
     $('make').addEventListener('click', function () { openWorkshop(true); });
     $('wsClose').addEventListener('click', function () { openWorkshop(false); });
     $('ok').addEventListener('click', makeIt);

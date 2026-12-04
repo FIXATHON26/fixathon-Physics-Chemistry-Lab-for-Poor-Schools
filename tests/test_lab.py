@@ -1350,6 +1350,37 @@ def test_make_picks_a_built_in_experiment_and_pairs_each_step_with_its_feedback(
     assert "error" in _make("") and "error" in _make("zzzz qqqq")
 
 
+def test_every_prediction_names_a_readout_its_experiment_shows():
+    assert presets.PREDICT
+    for pid, q in presets.PREDICT.items():
+        plan = server.normalize_plan(presets.BY_ID[pid])
+        assert plan["predict"] == {"ask": q["ask"], "read": q["read"], "unit": q["unit"]}
+        labels = {r["label"] for f in run(plan, 8)["frames"] for r in f["reads"]}
+        assert q["read"] in labels, (pid, q["read"], sorted(labels))
+
+
+def test_page_predict_first_then_record_trials_in_the_notebook():
+    c, pump, load = _page()
+    load("motion")
+    assert c.eval("els.predict.hidden") is True                       # no question for this one
+    load("free_fall")
+    assert c.eval("els.predict.hidden") is False and c.eval("els.predAsk.textContent") == presets.PREDICT["free_fall"]["ask"]
+    assert c.eval("els.predRecord.disabled") is True                  # nothing to record before a prediction
+    c.eval("els.predIn.value = 'abc'; fire('predLock', 'click')")
+    assert c.eval("els.predRecord.disabled") is True
+    c.eval("els.predIn.value = '0.25'; fire('predLock', 'click')")
+    assert c.eval("els.predRecord.disabled") is False and "0.25" in c.eval("els.predLocked.textContent")
+    c.eval("frames(5); fire('predRecord', 'click')")
+    assert c.eval("els.predRows.children.length") == 0                # no fall measured yet
+    c.eval("fire('doFall', 'click'); frames(90); fire('predRecord', 'click'); fire('predRecord', 'click')")
+    assert c.eval("els.predRows.children.length") == 2 and c.eval("els.predBook.hidden") is False
+    row = c.eval("JSON.stringify(els.predRows.children[0].children.map(function (td) { return td.textContent; }))")
+    trial, predicted, measured, diff = json.loads(row)
+    assert trial == "1" and predicted == "0.25 s" and measured.endswith(" s") and float(measured[:-2]) > 0
+    c.eval("fire('predAgain', 'click')")
+    assert c.eval("els.predRecord.disabled") is True and c.eval("els.predRows.children.length") == 2
+
+
 def test_page_make_panel_designs_then_makes():
     c, pump, load = _page()
     c.eval("fire('make', 'click')")
