@@ -120,6 +120,16 @@
   };
   // The kind of a value taken from a 'source' parameter: the knob and a fixed value are chosen, a sensor measures.
   function srcKind(name, sensorKind) { return name === 'knob' || name === 'fixed' ? 'set' : sensorKind; }
+  // A readout with an uncertainty: the uncertainty is rounded to one significant figure and the value
+  // is written to the same decimal, so the digits shown are the digits known.
+  Out.prototype.readSpread = function (label, value, unit, err, kind) {
+    var e = Number(err.toPrecision(1)), digits = Math.max(0, -Math.floor(Math.log10(e)));
+    this.reads.push({ label: label, value: value, unit: unit || '', digits: digits, kind: kind, err: e });
+  };
+  // One word instead of a number for a reading at the end of the sensor's scale (kind stays what the sensor is).
+  Out.prototype.readClipped = function (label, limitText, kind) {
+    this.reads.push({ label: label, value: 'clipped: off the sensor\'s ' + limitText + ' scale', unit: '', digits: null, kind: kind });
+  };
   Out.prototype.plot = function (name, value) { if (isFinite(value)) this.plots[name] = value; };
   // The whole experiment as the page draws it. One picture at a time: the first effect wins.
   Out.prototype.show = function (kind, state) {
@@ -134,6 +144,31 @@
   };
 
   // -------------------------------------------------------------- helpers
+  // The motion sensor's published scale (Atech SDK docs for the ICM-40608 module: accelerometer saturates at
+  // +/-2 g, gyroscope at +/-250 deg/s; documented, not measured here). A reading is "at the rail" when it is
+  // within one step of the firmware's printed telemetry (%.3f g, %.1f deg/s) of the limit.
+  var IMU = { ACCEL_G: 2, GYRO_DPS: 250, ACCEL_STEP: 0.001, GYRO_STEP: 0.1 };
+  function median(a) {
+    var b = a.slice().sort(function (x, y) { return x - y; }), n = b.length;
+    return n % 2 ? b[(n - 1) / 2] : (b[n / 2 - 1] + b[n / 2]) / 2;
+  }
+  // Mean period with its uncertainty from a list of cycle times. A cycle far from the others is dropped:
+  // far = more than 3 robust standard deviations (1.4826 x the median absolute deviation, the Hampel rule)
+  // from the median. The robust spread is never taken smaller than the timing step `res` allows: a cycle
+  // is two crossings, each known only to one step, so its length is uncertain by res / sqrt(6) at least.
+  // No result until three cycles remain: that is the fewest from which a spread and an outlier can be told.
+  // The uncertainty of the mean is the standard error, sd / sqrt(n), and at least the same step limit on the
+  // mean of n cycles (res / (n sqrt(6))).
+  function periodStat(Ts, res) {
+    if (!Ts || Ts.length < 3) return null;
+    var m = median(Ts), mad = median(Ts.map(function (x) { return Math.abs(x - m); }));
+    var scale = Math.max(1.4826 * mad, res / Math.sqrt(6));
+    var keep = Ts.filter(function (x) { return Math.abs(x - m) <= 3 * scale; }), n = keep.length;
+    if (n < 3) return null;
+    var mean = keep.reduce(function (a, x) { return a + x; }, 0) / n;
+    var ss = keep.reduce(function (a, x) { return a + (x - mean) * (x - mean); }, 0);
+    return { mean: mean, err: Math.max(Math.sqrt(ss / (n - 1) / n), res / (n * Math.sqrt(6))), n: n };
+  }
   var RANGES = {
     knob: [0, 20], distance: [30, 500], tilt: [0, 90], mic: [0, 100],
     shake: [0, 1], spin: [0, 360], time: [0, 10]
@@ -802,11 +837,12 @@
   impl.free_fall = function (F) {
     var p = F.p, st = F.st, I = F.I, O = F.O;
     var falling = I.amag < 0.35;
-    if (falling && st.t0 == null) st.t0 = F.t;
+    if (I.clockBreak) st.t0 = null;
+    if (falling && st.t0 == null) st.t0 = I.clock;
     if (falling) {
       O.fill(WHITE, 1); O.sing(1200, 0.3); O.msg = 'Weightless…';
     } else if (st.t0 != null) {
-      var t = F.t - st.t0; st.t0 = null;
+      var t = I.clock - st.t0; st.t0 = null;
       if (t * 1000 >= p.min_ms) {
         st.last = t; st.h = 0.5 * G * t * t;
         O.beep(660, 120);
@@ -814,7 +850,8 @@
       }
     }
     if (!falling) O.fill([0, 40, 120], 0.4);
-    O.read('Total acceleration', I.amag, 'g', 2, 'measured');
+    if (I.clipA) O.readClipped('Total acceleration', '±' + IMU.ACCEL_G + ' g', 'measured');
+    else O.read('Total acceleration', I.amag, 'g', 2, 'measured');
     if (st.last != null) {
       O.read('Fall time t', st.last * 1000, 'ms', 0, 'measured');
       O.read('h = ½gt²', st.h * 100, 'cm', 0, 'calculated');
@@ -827,16 +864,21 @@
     var p = F.p, st = F.st, I = F.I, O = F.O;
     st.lv = (st.lv || 0) * Math.exp(-F.dt * 5);
     if (I.adev > 0.5 && I.adev > st.lv) {
-      st.lv = clamp(I.adev, 0, 3);
-      st.peak = I.adev;
+      st.lv = I.adev;
+      st.peak = I.adev; st.peakClipped = I.clipA;
       O.beep(200 + 300 * clamp(I.adev / 2, 0, 1), 60);
     }
     var k = clamp(st.lv / 2, 0, 1);
     O.fill(hex(p.color), k); O.buzz(k);
-    O.read('Acceleration now', I.amag, 'g', 2, 'measured');
+    if (I.clipA) O.readClipped('Acceleration now', '±' + IMU.ACCEL_G + ' g', 'measured');
+    else O.read('Acceleration now', I.amag, 'g', 2, 'measured');
     if (st.peak != null) {
-      O.read('Last impact peak', st.peak, 'g', 2, 'measured');
-      O.read('Impact force F = ma', p.mass_kg * st.peak * G, 'N', 2, 'calculated');
+      // A peak that hit the rail is only a lower bound: no number, and no force worked out from it.
+      if (st.peakClipped) O.readClipped('Last impact peak', '±' + IMU.ACCEL_G + ' g', 'measured');
+      else {
+        O.read('Last impact peak', st.peak, 'g', 2, 'measured');
+        O.read('Impact force F = ma', p.mass_kg * st.peak * G, 'N', 2, 'calculated');
+      }
     }
     O.plot('Acceleration g', I.amag);
   };
@@ -848,28 +890,34 @@
     var gs = [I.gx, I.gy, I.gz], ax = 0, i;
     for (i = 0; i < 3; i++) { st.pw[i] = lerp(st.pw[i], gs[i] * gs[i], 0.02); if (st.pw[i] > st.pw[ax]) ax = i; }
     var s = gs[ax], amp = Math.sqrt(st.pw[ax]);
+    if (I.clockBreak) { st.cross = null; st.Ts = null; st.prev = null; }
     if (st.prev != null && st.prev <= 0 && s > 0 && amp > 8) {       // upward zero crossing
       if (st.cross != null) {
-        var T = F.t - st.cross;
+        var T = I.clock - st.cross;
         if (T > 0.25 && T < 8) {
           if (!st.Ts) st.Ts = [];
           st.Ts.push(T); if (st.Ts.length > 5) st.Ts.shift();
           O.clicks++;
         }
       }
-      st.cross = F.t;
+      st.cross = I.clock;
     }
     st.prev = s;
     if (amp < 4) st.Ts = null;
     var col = s > amp * 0.4 ? 2 : s < -amp * 0.4 ? 0 : 1;
     for (i = 0; i < 3; i++) O.add(i * 3 + col, [255, 190, 0], amp > 4 ? 1 : 0.15);
-    if (st.Ts && st.Ts.length >= 2) {
-      var sum = 0; for (i = 0; i < st.Ts.length; i++) sum += st.Ts[i];
-      var Tm = sum / st.Ts.length;
-      O.read('Period T', Tm, 's', 3, 'measured');
-      O.read('Frequency', 1 / Tm, 'Hz', 2, 'calculated');
-      if (p.length_cm > 0) O.read('g = 4π²L/T²', 4 * Math.PI * Math.PI * (p.length_cm / 100) / (Tm * Tm), 'm/s²', 2, 'calculated');
-      else O.read('Equivalent length L', G * Tm * Tm / (4 * Math.PI * Math.PI) * 100, 'cm', 1, 'calculated');
+    var ps = periodStat(st.Ts, I.res);
+    if (ps) {
+      var Tm = ps.mean, rel = ps.err / Tm;                           // relative uncertainty of T
+      O.readSpread('Period T', Tm, 's', ps.err, 'measured');
+      O.readSpread('Frequency', 1 / Tm, 'Hz', rel / Tm, 'calculated');
+      if (p.length_cm > 0) {
+        var gv = 4 * Math.PI * Math.PI * (p.length_cm / 100) / (Tm * Tm);
+        O.readSpread('g = 4π²L/T²', gv, 'm/s²', 2 * rel * gv, 'calculated');
+      } else {
+        var Lv = G * Tm * Tm / (4 * Math.PI * Math.PI) * 100;
+        O.readSpread('Equivalent length L', Lv, 'cm', 2 * rel * Lv, 'calculated');
+      }
       O.plot('Period s', Tm);
     } else O.read('Period T', 'let it swing a few times…', '', null, 'measured');
     O.plot('Rotation °/s', s);
@@ -883,21 +931,31 @@
     O.add(ring[at], [0, 220, 255], 1); O.add(ring[(at + 7) % 8], [0, 220, 255], 0.35);
     O.add(4, [255, 255, 255], clamp(a / 20, 0.05, 1));
     if (w > 0.5) O.sing(150 + w * 40, 0.2);
-    O.read('Angular speed ω', w, 'rad/s', 2, 'measured');
-    O.read('Spin', I.gyro / 6, 'rpm', 0, 'measured');
-    O.read('Centripetal acceleration ω²r', a, 'm/s²', 2, 'calculated');
-    O.read('That is', a / G, 'g', 2, 'calculated');
+    var lim = '±' + IMU.GYRO_DPS + ' °/s';
+    if (I.clipG) {
+      O.readClipped('Angular speed ω', lim, 'measured'); O.readClipped('Spin', lim, 'measured');
+      O.readClipped('Centripetal acceleration ω²r', lim, 'calculated'); O.readClipped('That is', lim, 'calculated');
+    } else {
+      O.read('Angular speed ω', w, 'rad/s', 2, 'measured');
+      O.read('Spin', I.gyro / 6, 'rpm', 0, 'measured');
+      O.read('Centripetal acceleration ω²r', a, 'm/s²', 2, 'calculated');
+      O.read('That is', a / G, 'g', 2, 'calculated');
+    }
     O.plot('a (m/s²)', a);
   };
 
   impl.seismograph = function (F) {
     var p = F.p, st = F.st, I = F.I, O = F.O;
-    st.peak = Math.max((st.peak || 0) * Math.exp(-F.dt * 0.3), I.adev);
+    var decayed = (st.peak || 0) * Math.exp(-F.dt * 0.3);
+    if (I.adev >= decayed) st.peakClipped = I.clipA;
+    st.peak = Math.max(decayed, I.adev);
     var k = clamp(I.adev / (p.threshold_g * 3), 0, 1);
     O.bar(k, heatColor(k));
     if (I.adev > p.threshold_g) { O.sing(880, 0.4); O.msg = 'Tremor detected!'; }
-    O.read('Vibration', I.adev, 'g', 3, 'measured');
-    O.read('Recent peak', st.peak, 'g', 3, 'measured');
+    if (I.clipA) O.readClipped('Vibration', '±' + IMU.ACCEL_G + ' g', 'measured');
+    else O.read('Vibration', I.adev, 'g', 3, 'measured');
+    if (st.peakClipped) O.readClipped('Recent peak', '±' + IMU.ACCEL_G + ' g', 'measured');
+    else O.read('Recent peak', st.peak, 'g', 3, 'measured');
     O.plot('Vibration g', I.adev);
   };
 
@@ -1494,29 +1552,30 @@
     var p = F.p, st = F.st, I = F.I, O = F.O, s = I.amag - 1, i;      // vertical acceleration without gravity, g
     st.pw = lerp(st.pw || 0, s * s, 0.02);
     var amp = Math.sqrt(st.pw), h = Math.max(0.03, amp * 0.3);
+    if (I.clockBreak) { st.cross = null; st.Ts = null; st.low = false; }
     if (s < -h) st.low = true;
     else if (s > h && st.low) {                                        // upward crossing; the gap ±h keeps noise out
       st.low = false;
       if (st.cross != null) {
-        var T = F.t - st.cross;
+        var T = I.clock - st.cross;
         if (T > 0.15 && T < 5) {
           if (!st.Ts) st.Ts = [];
           st.Ts.push(T); if (st.Ts.length > 5) st.Ts.shift();
           O.clicks++;
         }
       }
-      st.cross = F.t;
+      st.cross = I.clock;
     }
-    if (amp < 0.02 || (st.cross != null && F.t - st.cross > 5)) { st.Ts = null; st.cross = null; }
+    if (amp < 0.02 || (st.cross != null && I.clock - st.cross > 5)) { st.Ts = null; st.cross = null; }
     // The mass is lowest when the spring pulls up hardest.
     var row = amp < 0.02 ? 1 : s > amp * 0.4 ? 2 : s < -amp * 0.4 ? 0 : 1;
     for (i = 0; i < 3; i++) O.add(row * 3 + i, [0, 220, 255], amp < 0.02 ? 0.15 : 1);
-    if (st.Ts && st.Ts.length >= 2) {
-      var sum = 0; for (i = 0; i < st.Ts.length; i++) sum += st.Ts[i];
-      var Tm = sum / st.Ts.length;
-      O.read('Period T', Tm, 's', 2, 'measured');
-      O.read('Frequency f', 1 / Tm, 'Hz', 2, 'calculated');
-      O.read('Spring constant k = 4π²m/T²', 4 * Math.PI * Math.PI * p.mass_kg / (Tm * Tm), 'N/m', 1, 'calculated');
+    var ps = periodStat(st.Ts, I.res);
+    if (ps) {
+      var Tm = ps.mean, rel = ps.err / Tm, kv = 4 * Math.PI * Math.PI * p.mass_kg / (Tm * Tm);
+      O.readSpread('Period T', Tm, 's', ps.err, 'measured');
+      O.readSpread('Frequency f', 1 / Tm, 'Hz', rel / Tm, 'calculated');
+      O.readSpread('Spring constant k = 4π²m/T²', kv, 'N/m', 2 * rel * kv, 'calculated');
       O.plot('Period s', Tm);
     } else O.read('Period T', 'waiting for a steady bounce…', '', null, 'measured');
     O.plot('Bounce acceleration g', s);
@@ -1665,7 +1724,7 @@
   function create(catalog) {
     var defs = {};
     ((catalog && catalog.effects) || []).forEach(function (e) { defs[e.id] = e; });
-    var eng = { plan: null, items: [], lab: null, t: null, prev: null, say: null };
+    var eng = { plan: null, items: [], lab: null, t: null, prev: null, say: null, brk: false, steps: [], lastClock: null };
 
     function coerce(spec, v) {
       if (v == null) return spec.def;
@@ -1687,10 +1746,15 @@
     };
 
     // Ask for the big beaker to be washed out (the page's "Start again" button).
+    // The clock jumped (a board connected, disconnected, restarted or lost lines): timings that were
+    // in progress are not comparable with new ones, so the effects that time things start over.
+    eng.restartTiming = function () { eng.brk = true; eng.steps = []; eng.lastClock = null; };
+
     eng.resetLab = function () { if (eng.lab) eng.lab.resetReq = true; };
 
+    var STEP_HISTORY = 64;                              // clock steps kept to find the usual one
     var DIST_MIN_MM = 20, DIST_MAX_MM = 4000;           // the VL53L5CX's published range
-    function inputs(raw, dt) {
+    function inputs(raw, dt, now) {
       var prev = eng.prev || {}, I = {};
       var d = raw.dist;
       // Outside the sensor's range (catalog.py HARDWARE) a reading is not a distance: a covered
@@ -1701,8 +1765,18 @@
         I.dv = lerp(prev.dv || 0, clamp(v, -5000, 5000), 0.35);
       } else I.dv = 0;
       if (Math.abs(I.dv) < 3) I.dv = 0;
-      I.ax = +raw.ax || 0; I.ay = +raw.ay || 0; I.az = raw.az == null ? 1 : +raw.az;
-      I.gx = +raw.gx || 0; I.gy = +raw.gy || 0; I.gz = +raw.gz || 0;
+      // The sensor cannot report beyond its scale (IMU above); a reading at the end of it is only "at least".
+      var ac = [+raw.ax || 0, +raw.ay || 0, raw.az == null ? 1 : +raw.az], gy = [+raw.gx || 0, +raw.gy || 0, +raw.gz || 0];
+      I.clipA = ac.some(function (x) { return Math.abs(x) >= IMU.ACCEL_G - IMU.ACCEL_STEP; });
+      I.clipG = gy.some(function (x) { return Math.abs(x) >= IMU.GYRO_DPS - IMU.GYRO_STEP; });
+      I.ax = clamp(ac[0], -IMU.ACCEL_G, IMU.ACCEL_G); I.ay = clamp(ac[1], -IMU.ACCEL_G, IMU.ACCEL_G); I.az = clamp(ac[2], -IMU.ACCEL_G, IMU.ACCEL_G);
+      I.gx = clamp(gy[0], -IMU.GYRO_DPS, IMU.GYRO_DPS); I.gy = clamp(gy[1], -IMU.GYRO_DPS, IMU.GYRO_DPS); I.gz = clamp(gy[2], -IMU.GYRO_DPS, IMU.GYRO_DPS);
+      // Timing: the board's own clock (raw.dev, seconds) when a board is connected, else the page's.
+      I.clock = raw.dev != null ? raw.dev : now;
+      if (eng.lastClock != null && I.clock > eng.lastClock) { eng.steps.push(I.clock - eng.lastClock); if (eng.steps.length > STEP_HISTORY) eng.steps.shift(); }
+      eng.lastClock = I.clock;
+      I.res = eng.steps.length ? median(eng.steps) : dt;           // how finely a crossing time is known
+      I.clockBreak = eng.brk; eng.brk = false;
       I.amag = Math.sqrt(I.ax * I.ax + I.ay * I.ay + I.az * I.az);
       I.adev = Math.abs(I.amag - 1);
       I.gyro = Math.sqrt(I.gx * I.gx + I.gy * I.gy + I.gz * I.gz);
@@ -1724,7 +1798,7 @@
     eng.tick = function (raw, now) {
       var dt = eng.t == null ? 0.033 : clamp(now - eng.t, 0.001, 0.25);
       eng.t = now;
-      var I = inputs(raw || {}, dt), O = new Out();
+      var I = inputs(raw || {}, dt, now), O = new Out();
       function say(text, secs) { eng.say = { text: text, until: now + (secs || 3) }; }
       // A reagent with a flame colour recolours any flame for 8 s, with or without a beaker.
       (eng.plan.reagents || []).forEach(function (r) {
@@ -1770,7 +1844,7 @@
       if (!O.lcd) {                                          // no effect drew the small screen: main reading
         var r0 = O.reads[0], sum = [0, 0, 0], top = 0;
         for (i = 0; i < 9; i++) { sum[0] += O.px[i][0]; sum[1] += O.px[i][1]; sum[2] += O.px[i][2]; top = Math.max(top, O.px[i][0], O.px[i][1], O.px[i][2]); }
-        var big = !r0 ? '' : typeof r0.value === 'number' ? (isFinite(r0.value) ? r0.value.toFixed(r0.digits) + ' ' + r0.unit : '-') : String(r0.value);
+        var big = !r0 ? '' : typeof r0.value === 'number' ? (isFinite(r0.value) ? r0.value.toFixed(r0.digits) + (r0.err != null ? ' ± ' + r0.err.toFixed(r0.digits) : '') + ' ' + r0.unit : '-') : String(r0.value);
         O.screen(r0 ? r0.label : (eng.plan.title || ''), big, O.msg || (O.reads[1] ? O.reads[1].label : ''),
                  [sum[0] / 9, sum[1] / 9, sum[2] / 9], Math.max(O.vib, top / 255));
       }
@@ -1782,5 +1856,5 @@
     return eng;
   }
 
-  root.LabEngine = { create: create, impl: impl, hex: hex, indicatorColor: indicatorColor, titrationPh: titrationPh, tCritical: tCritical, ELEMENTS: ELEMENTS };
+  root.LabEngine = { create: create, IMU: IMU, median: median, periodStat: periodStat, impl: impl, hex: hex, indicatorColor: indicatorColor, titrationPh: titrationPh, tCritical: tCritical, ELEMENTS: ELEMENTS };
 })(typeof window !== 'undefined' ? window : globalThis);

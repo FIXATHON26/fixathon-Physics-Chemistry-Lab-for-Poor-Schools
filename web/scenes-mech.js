@@ -13,6 +13,12 @@
     for (var i = 0; i < r.length; i++) if (r[i].label.indexOf(prefix) === 0) return typeof r[i].value === 'number' && isFinite(r[i].value) ? r[i].value : null;
     return null;
   }
+  function rdt(O, prefix) {                              // a readout as the engine wrote it: value ± uncertainty
+    var r = (O && O.reads) || [];
+    for (var i = 0; i < r.length; i++) if (r[i].label.indexOf(prefix) === 0 && typeof r[i].value === 'number' && isFinite(r[i].value))
+      return r[i].value.toFixed(r[i].digits) + (r[i].err != null ? ' ± ' + r[i].err.toFixed(r[i].digits) : '');
+    return null;
+  }
   function title(g, s) { text(g, s, 20, 24, 12, DIM, 'left', true); }
   function mem(key, t) {                                // per-drawer memory with the time step since the last frame
     var m = M[key] || (M[key] = { last: null, dt: 0 });
@@ -386,14 +392,14 @@
       var la = th + (th < 0 ? -0.2 : 0.2); text(g, num(Math.abs(th) * 180 / Math.PI, 0) + '°', px + 92 * Math.sin(la), py + 92 * Math.cos(la), 14, ACCENT, 'center', true);
     }
     dimv(g, px - 80, py, py + Lp, p.length_cm > 0 ? 'L = ' + num(p.length_cm, 0) + ' cm' : 'L = ?', DIM, false);
-    var T = rd(O, 'Period'), x0 = 520;
+    var T = rdt(O, 'Period'), x0 = 520;
     text(g, 'period T', x0, 110, 12, DIM);
-    text(g, T != null ? num(T, 3) + ' s' : 'swing it a few times', x0, 132, T != null ? 20 : 13, T != null ? INK : DIM, 'left', true);
+    text(g, T != null ? T + ' s' : 'swing it a few times', x0, 132, T != null ? 20 : 13, T != null ? INK : DIM, 'left', true);
     if (T != null) {
-      text(g, 'frequency', x0, 170, 12, DIM); text(g, num(1 / T, 2) + ' Hz', x0, 192, 18, INK, 'left', true);
-      var gg = rd(O, 'g = '), Le = rd(O, 'Equivalent length');
-      if (gg != null) { text(g, 'g = 4π²L / T²', x0, 230, 12, DIM); text(g, num(gg, 2) + ' m/s²', x0, 252, 18, GREEN, 'left', true); }
-      else if (Le != null) { text(g, 'length for this T', x0, 230, 12, DIM); text(g, num(Le, 1) + ' cm', x0, 252, 18, GREEN, 'left', true); }
+      text(g, 'frequency', x0, 170, 12, DIM); text(g, rdt(O, 'Frequency') + ' Hz', x0, 192, 18, INK, 'left', true);
+      var gg = rdt(O, 'g = '), Le = rdt(O, 'Equivalent length');
+      if (gg != null) { text(g, 'g = 4π²L / T²', x0, 230, 12, DIM); text(g, gg + ' m/s²', x0, 252, 18, GREEN, 'left', true); }
+      else if (Le != null) { text(g, 'length for this T', x0, 230, 12, DIM); text(g, Le + ' cm', x0, 252, 18, GREEN, 'left', true); }
     }
     U.hint(g, W, H, amp < 4 ? 'Hang the board on a string and give it a small push.' : 'Keep swinging in a straight line: the period needs a few swings.');
   };
@@ -550,14 +556,14 @@
     text(g, 'rest', ax - 90, eqY, 12, DIM, 'right');
     U.spring(g, ax, topY, ax, by - bs / 2, 11, GLASS, 12);
     U.board(g, ax, by, bs, 0, O);
-    var T = rd(O, 'Period'), x0 = 520;
+    var T = rdt(O, 'Period'), x0 = 520;
     text(g, 'mass m = ' + num(p.mass_kg * 1000, 0) + ' g', x0, 90, 14, INK, 'left', true);
     text(g, 'period T', x0, 130, 12, DIM);
-    text(g, T != null ? num(T, 2) + ' s' : 'bounce it steadily', x0, 152, T != null ? 20 : 13, T != null ? INK : DIM, 'left', true);
+    text(g, T != null ? T + ' s' : 'bounce it steadily', x0, 152, T != null ? 20 : 13, T != null ? INK : DIM, 'left', true);
     if (T != null) {
-      text(g, 'frequency', x0, 190, 12, DIM); text(g, num(1 / T, 2) + ' Hz', x0, 212, 18, INK, 'left', true);
-      var kk = rd(O, 'Spring constant');
-      if (kk != null) { text(g, 'k = 4π² m / T²', x0, 250, 12, DIM); text(g, num(kk, 1) + ' N/m', x0, 272, 18, GREEN, 'left', true); }
+      text(g, 'frequency', x0, 190, 12, DIM); text(g, rdt(O, 'Frequency') + ' Hz', x0, 212, 18, INK, 'left', true);
+      var kk = rdt(O, 'Spring constant');
+      if (kk != null) { text(g, 'k = 4π² m / T²', x0, 250, 12, DIM); text(g, kk + ' N/m', x0, 272, 18, GREEN, 'left', true); }
     }
     text(g, 'acceleration ' + num(a, 2) + ' g', 150, 340, 13, DIM, 'center');
     U.hint(g, W, H, 'Hold the board on a rubber band or spring and bounce it gently up and down.');

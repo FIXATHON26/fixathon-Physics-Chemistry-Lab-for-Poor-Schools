@@ -123,16 +123,18 @@ code:
 
       // Telemetry, 30 Hz, one line: key "s", value =
       // [dist_mm, ax, ay, az (g), gx, gy, gz (deg/s), knob, down_mask,
-      //  presses1, presses2, pressesKnob, magnet_mode]
+      //  presses1, presses2, pressesKnob, magnet_mode, millis]
+      // millis is the board's own clock (unsigned 32-bit, wraps after 49.7 days): the page times
+      // swings and falls with it, and tells a replayed backlog from live lines.
       int mask = (b1.isPressed() ? 1 : 0) | (b2.isPressed() ? 2 : 0) | (knob.isPressed() ? 4 : 0);
       Serial.printf(
         "{\"type\":\"event\",\"payload\":{\"event_type\":\"sensor\",\"key\":\"s\",\"value\":"
-        "[%d,%.3f,%.3f,%.3f,%.1f,%.1f,%.1f,%ld,%d,%u,%u,%u,%d]}}\n",
+        "[%d,%.3f,%.3f,%.3f,%.1f,%.1f,%.1f,%ld,%d,%u,%u,%u,%d,%lu]}}\n",
         mm,
         imu.readAccelX(), imu.readAccelY(), imu.readAccelZ(),
         imu.readGyroX(), imu.readGyroY(), imu.readGyroZ(),
         (long)knob.getPosition(), mask,
-        lab_presses[0], lab_presses[1], lab_presses[2], (int)lab_mode);
+        lab_presses[0], lab_presses[1], lab_presses[2], (int)lab_mode, (unsigned long)millis());
     }
 
     // One action carries a whole output frame: tokens separated by ';'.

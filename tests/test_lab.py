@@ -562,11 +562,11 @@ def test_induction_ignores_a_reading_that_appears_or_jumps():
 
 def test_induction_a_spinning_magnet_makes_alternating_current():
     import math
-    spin = "function (t) { return {az: 1, gz: t < 1 ? 0 : 360, presses: [0, 0, 0]}; }"     # one turn a second
+    spin = "function (t) { return {az: 1, gz: t < 1 ? 0 : 240, presses: [0, 0, 0]}; }"     # 2/3 of a turn a second
     f = run(one("induction", motion="spin"), 5, spin)["frames"]
     assert val(at(f, 0.5), "Induced current (simulated)") == 0
     currents = [val(x, "Induced current (simulated)") for x in f if x["t"] > 1.2]
-    peak = 100 * 2 * math.pi * 0.1                                                  # turns x omega x 0.1
+    peak = 100 * math.radians(240) * 0.1                                             # turns x omega x 0.1
     assert abs(max(currents) - peak) / peak < 0.05 and abs(min(currents) + peak) / peak < 0.05
     flips = sum(1 for a, b in zip(currents, currents[1:]) if (a > 0) != (b > 0))
     # Lenz at every instant: the near face is N exactly while the N flux through the coil is growing.
@@ -574,7 +574,7 @@ def test_induction_a_spinning_magnet_makes_alternating_current():
         if x["t"] > 1.2 and abs(val(x, "Induced current (simulated)")) > 5:
             assert (val(x, "Induced current (simulated)") > 0) == (x["plots"]["Flux"] - prev > 0)
         prev = x["plots"].get("Flux", 0)
-    assert 6 <= flips <= 9                                                           # two reversals a turn, ~3.8 turns
+    assert 4 <= flips <= 6                                                           # two reversals a turn, ~2.5 turns
     shake = "function (t) { return {az: t < 2 ? 1 : 1.5, presses: [0, 0, 0]}; }"
     f = run(one("induction", motion="shake"), 4, shake)["frames"]
     assert val(at(f, 1), "Induced current (simulated)") == 0 and val(at(f, 3.9), "Induced current (simulated)") > 40
@@ -1272,8 +1272,11 @@ def test_page_drives_a_board_in_the_firmware_s_own_words():
     pump()
     assert c.eval("els.boardState.textContent") == "Board connected"
 
+    clock = [5000]
+
     def step(dist=300, presses=(0, 0, 0)):
-        value = [dist, 0, 0, 1, 0, 0, 0, 7, 0, *presses, 0]
+        clock[0] += 33                                  # the board's millis(); one frame is 33 ms on the page too
+        value = [dist, 0, 0, 1, 0, 0, 0, 7, 0, *presses, 0, clock[0]]
         line = {"type": "event", "payload": {"event_type": "sensor", "key": "s", "value": value}}
         c.eval("feed(%s)" % json.dumps(json.dumps(line) + "\n"))
         pump()
@@ -1433,6 +1436,145 @@ def test_page_make_panel_designs_then_makes():
     assert c.eval("els.planBody.children.length") > 3                 # it runs on the bench
     c.eval("fire('toBench', 'click')")
     assert c.eval("els.workshop.hidden") is True
+
+
+def _swing(period: float, extra: str = "", dev: str = "t") -> str:
+    return ("function (t) { var u = t; %s return {az: 1, gx: 70 * Math.sin(2 * Math.PI * u / %s), presses: [0, 0, 0], dev: %s}; }"
+            % (extra, period, dev))
+
+
+def test_period_is_a_mean_with_a_spread_and_waits_for_one():
+    f = run(one("pendulum", length_cm=50), 14, _swing(1.42))["frames"]
+    period = lambda x: next(r for r in x["reads"] if r["label"] == "Period T")
+    # Two cycles are not enough to tell a spread: no number yet.
+    assert all(not isinstance(period(x)["value"], float) for x in f if x["t"] < 3.5)
+    r = period(f[-1])
+    assert abs(r["value"] - 1.42) < 0.02 and 0 < r["err"] < 0.05
+    decimals = len(f"{r['err']:.10f}".rstrip("0").split(".")[1])
+    assert r["err"] == float(f"{r['err']:.1g}") and r["digits"] == decimals
+    g = next(x for x in f[-1]["reads"] if x["label"].startswith("g = "))
+    assert abs(g["err"] / g["value"] - 2 * r["err"] / r["value"]) < 0.4 * g["err"] / g["value"]    # carried through T^-2
+    assert r["kind"] == "measured" and g["kind"] == "calculated"
+
+
+def test_one_odd_cycle_does_not_drag_the_period():
+    # The swing stalls for 0.7 s once, so one cycle is far longer than the rest.
+    bounce = "function (t) { var u = t > 5 ? t - 0.7 : t; return {az: 1 + 0.3 * Math.sin(2 * Math.PI * u / 1.42), presses: [0, 0, 0]}; }"
+    for effect, params, sig in (("pendulum", {"length_cm": 50}, _swing(1.42, "if (t > 5) u = t - 0.7;")),
+                                ("oscillation", {}, bounce)):
+        f = run(one(effect, **params), 11, sig)["frames"]
+        assert abs(val(f[-1], "Period T") - 1.42) < 0.03, (effect, val(f[-1], "Period T"))
+
+
+def test_periods_run_on_the_boards_clock_when_it_sends_one():
+    # The board's clock runs 5 % fast against the page's: the period is the board's.
+    f = run(one("pendulum", length_cm=50), 14, _swing(1.42, dev="t * 1.05"))["frames"]
+    assert abs(val(f[-1], "Period T") - 1.42 * 1.05) < 0.02
+    f = run(one("pendulum", length_cm=50), 14, _swing(1.42))["frames"]
+    assert abs(val(f[-1], "Period T") - 1.42) < 0.02
+
+
+def test_the_motion_sensor_s_scale_ends_at_its_limits_and_says_so():
+    one_g = lambda az: "function (t) { return {az: %s, presses: [0, 0, 0]}; }" % az
+    for effect, label in (("free_fall", "Total acceleration"), ("impact", "Acceleration now")):
+        ok = val(run(one(effect), 1, one_g(1.9))["frames"][-1], label)
+        assert isinstance(ok, float) and abs(ok - 1.9) < 1e-9
+        for az in (2, 3.5):                              # at the rail, and far beyond what the sensor can say
+            clipped = val(run(one(effect), 1, one_g(az))["frames"][-1], label)
+            assert isinstance(clipped, str) and "clipped" in clipped, (effect, az, clipped)
+    knock = "function (t) { return {az: t > 0.5 && t < 0.6 ? 2 : 1, presses: [0, 0, 0]}; }"
+    f = run(one("impact"), 2, knock)["frames"]
+    assert "clipped" in val(f[-1], "Last impact peak") and val(f[-1], "Impact force F = ma") is None
+    f = run(one("seismograph"), 2, one_g(2))["frames"]
+    assert "clipped" in val(f[-1], "Vibration")
+    spin = lambda dps: "function (t) { return {az: 1, gz: %s, presses: [0, 0, 0]}; }" % dps
+    assert isinstance(val(run(one("centripetal"), 1, spin(200))["frames"][-1], "Spin"), float)
+    assert "clipped" in val(run(one("centripetal"), 1, spin(250))["frames"][-1], "Spin")
+    assert "clipped" in val(run(one("centripetal"), 1, spin(900))["frames"][-1], "Spin")
+
+
+def _board_page():
+    c, pump, load = _page()
+    c.eval("fire('connect', 'click')")
+    pump()
+    clock = {"ms": 1000}
+
+    def line(dist, ms=None, n=14):
+        value = [dist, 0, 0, 1, 0, 0, 0, 7, 0, 0, 0, 0, 0, clock["ms"] if ms is None else ms][:n]
+        return json.dumps({"type": "event", "payload": {"event_type": "sensor", "key": "s", "value": value}}) + "\n"
+
+    def send(text, wait_ms=0):
+        c.eval("T += %d" % wait_ms)
+        c.eval("feed(%s)" % json.dumps(text))
+        pump()
+
+    def live(dist, gap=33):                              # a line that arrived as the board sent it
+        clock["ms"] += gap
+        send(line(dist), gap)
+        c.eval("frames(1)")                              # (one frame is 33 ms)
+        pump()
+    return c, pump, line, send, live, clock
+
+
+def test_the_backlog_replayed_on_connect_is_not_fed_to_the_engine():
+    c, pump, line, send, live, clock = _board_page()
+    burst = ""
+    for i in range(40):                                  # buffered lines, all in one read
+        clock["ms"] += 33
+        burst += line(111)
+    send(burst)
+    c.eval("frames(1)")
+    pump()
+    assert c.eval("els.oDist.textContent") != "111 mm"   # none of it was used
+    live(222)
+    live(222)
+    assert c.eval("els.oDist.textContent") == "222 mm"
+    assert c.eval("els.boardState.textContent") == "Board connected"
+
+
+def test_a_silent_board_is_not_read_as_live_and_comes_back_when_it_speaks():
+    c, pump, line, send, live, clock = _board_page()
+    for _ in range(12):
+        live(222)
+    assert c.eval("els.boardState.textContent") == "Board connected"
+    c.eval("frames(3)")                                  # a few frames: still ordinary
+    assert c.eval("els.boardState.textContent") == "Board connected"
+    c.eval("frames(60)")                                 # two seconds of nothing
+    assert c.eval("els.boardState.textContent") == "Board silent"
+    assert "silent" in c.eval("els.notice.textContent").lower()
+    assert c.eval("els.sensorMode.textContent").startswith("(simulated")     # the old reading is not used as live
+    live(333, gap=2000)
+    live(333)
+    assert c.eval("els.boardState.textContent") == "Board connected" and c.eval("els.oDist.textContent") == "333 mm"
+
+
+def test_the_boards_clock_going_backwards_is_a_reconnect_and_a_wrap_is_not():
+    c, pump, line, send, live, clock = _board_page()
+    for _ in range(12):
+        live(222)
+    clock["ms"] = 50                                     # the board restarted
+    send(line(777), 33)
+    c.eval("frames(1)")
+    pump()
+    assert c.eval("els.oDist.textContent") != "777 mm"   # starts over: this line only sets the clock
+    live(777)
+    assert c.eval("els.oDist.textContent") == "777 mm"
+    clock["ms"] = 2 ** 32 - 20                           # 32-bit millis() about to wrap
+    send(line(444), 33)
+    live(444)
+    clock["ms"] = 40                                     # ... and wrapped: 60 ms later, still the same run
+    send(line(555), 60)
+    c.eval("frames(1)")
+    pump()
+    assert c.eval("els.oDist.textContent") == "555 mm"
+
+
+def test_a_board_without_a_clock_is_told_to_flash_again():
+    c, pump, line, send, live, clock = _board_page()
+    send(line(222, n=13), 33)
+    c.eval("frames(1)")
+    pump()
+    assert "firmware" in c.eval("els.notice.textContent") and c.eval("els.oDist.textContent") != "222 mm"
 
 
 if __name__ == "__main__":

@@ -12,7 +12,8 @@ HARDWARE = """\
 Inputs
 - distance: time-of-flight sensor, 20 mm to about 4000 mm, 30 readings a second (closer than 20 mm, or covered, gives no reading). A REAL measurement \
 of how far the nearest thing in front of the board is (a wall, a hand, a book).
-- tilt / shake / spin: 6-axis motion sensor (acceleration in g, rotation in deg/s). REAL.
+- tilt / shake / spin: 6-axis motion sensor (acceleration in g, rotation in deg/s). REAL. Its scale ends at +/-2 g and +/-250 deg/s: \
+an impact or a fast spin beyond that reads as the limit and the page says it is clipped.
 - mic: the LAPTOP's microphone (the board has none), loudness of the room. REAL but uncalibrated; \
 the class must tick "Use laptop microphone" on the page.
 - knob: endless rotary knob, counts clicks up and down, starts at 0, with a light ring.
