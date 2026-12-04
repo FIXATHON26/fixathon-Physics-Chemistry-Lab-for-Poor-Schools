@@ -1684,10 +1684,13 @@
     // Ask for the big beaker to be washed out (the page's "Start again" button).
     eng.resetLab = function () { if (eng.lab) eng.lab.resetReq = true; };
 
+    var DIST_MIN_MM = 20, DIST_MAX_MM = 4000;           // the VL53L5CX's published range
     function inputs(raw, dt) {
       var prev = eng.prev || {}, I = {};
       var d = raw.dist;
-      I.dist = (d == null || !(d > 0) || d >= 4000) ? null : d;
+      // Outside the sensor's range (catalog.py HARDWARE) a reading is not a distance: a covered
+      // sensor reports a few mm, nothing in view reports 32767.
+      I.dist = (d == null || !(d >= DIST_MIN_MM) || d >= DIST_MAX_MM) ? null : d;
       if (I.dist != null && prev.dist != null) {
         var v = -(I.dist - prev.dist) / dt;              // + = approaching
         I.dv = lerp(prev.dv || 0, clamp(v, -5000, 5000), 0.35);

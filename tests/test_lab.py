@@ -122,6 +122,24 @@ def test_force_grows_as_the_wall_gets_nearer():
     assert abs(vib(80) / vib(160) - 4) < 0.01          # inverse square
 
 
+def test_a_real_board_recording_covered_sensor_is_no_reading():
+    """Replays real readings (tests/fixtures): a covered sensor's 1-4 mm must not count as a
+    wall right in front of the board, so a force effect must not buzz at full strength."""
+    rows = [json.loads(line) for line in (LAB / "tests" / "fixtures" / "2026-12-04-distance-min-static.ndjson").open()]
+    rows = [(r["host_t"], r["packet"]["payload"]["value"]) for r in rows]
+    assert any(v < 20 for _, v in rows) and any(v >= 20 for _, v in rows)
+    script = "function (t) { var R = %s, v = R[0][1]; for (var i = 0; i < R.length && R[i][0] <= t; i++) v = R[i][1];" \
+             " return {dist: v, az: 1, presses: [0, 0, 0]}; }" % json.dumps(rows)
+    frames = run(one("force_field"), rows[-1][0], script)["frames"]
+    covered = 0
+    for f in frames:
+        held = [v for t, v in rows if t <= f["t"]]
+        if held and held[-1] < 20:
+            covered += 1
+            assert f["vib"] == 0, (f["t"], held[-1])
+    assert covered > len(frames) / 2                  # most of this recording is a covered sensor
+
+
 def test_a_second_board_pointed_at_this_one_is_a_magnet():
     # Two students walk together with their boards pointed at each other: 1 m to 5 cm and back.
     script = """function (t) {

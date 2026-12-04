@@ -116,7 +116,7 @@ All 12 ports of the Big Kit's 14-port board ([firmware/project.yaml](firmware/pr
 |---|---|---|
 | 1, 2 | Knob | The adjustable quantity (burette, burner, resistor); pressing it is "button 3" |
 | 3, 4 | Small screen (160 × 80) | What you are holding and the main reading |
-| 5 | Distance sensor | Distance to a wall, a hand or another board, 2 cm to 4 m |
+| 5 | Distance sensor | Distance to a wall, a hand or another board, 2 cm to 4 m, 30 times a second (4 × 4 zones; a covered sensor gives no reading) |
 | 6 | Motion sensor | Tilt, pour, shake, free fall, swing, spin |
 | 7 | Light grid | 3 × 3 colour pixels: flame, the liquid in your beaker, bar, particles |
 | 9 | DC motor | With an off-centre weight on its shaft it buzzes: the "force" you can feel |
@@ -146,6 +146,36 @@ each other and walk together: the nearer the other board, the harder each buzzes
 the brighter it glows, by an inverse-square law. This works with no laptop at all, on
 two power banks. With one board on the laptop, the page draws both magnets with the
 force arrows and the chart. With only one board, point it at a wall or a hand.
+
+## What it costs, and what else exists
+
+One station is one board and a laptop the school already has; a group of students shares it.
+Atech's published prices, as collected on 2026-12-04 by
+[TOGETHER Science](https://github.com/FIXATHON26/TOGETHER-Science) (`docs/partner/kit-bom.md`),
+in USD:
+
+| | USD |
+|---|---|
+| Big Kit, 20 modules (sale price; list price 159) | 111 |
+| The nine modules this lab uses, at single-module prices: knob 19, screen 19, distance 19, motion 19, light grid 12, motor 19, two buttons 24, speaker 25 | 156 |
+| The 14-port board on its own | not published |
+
+The chemistry needs no chemicals, glassware or fume cupboard: the reagents are on the page,
+the pouring and shaking are done with the board.
+
+Other tools, from the same comparison (`docs/research/competitors.md` there, vendor pages read
+on 2026-12-04):
+
+| Tool | What it is | Cost stated |
+|---|---|---|
+| Vernier Go Direct + Graphical Analysis | Lab sensors and analysis software | software from 149 a year per site, sensors extra |
+| PASCO SPARKvue | Lab sensors and analysis software | software free, sensors priced on request |
+| phyphox | Measures with a phone's own sensors | free app; needs a smartphone per group |
+| PhET | Simulations on screen, no sensors | free |
+
+What none of them does that this lab does: the student's own hands drive every experiment,
+chemistry included, and the board answers in the hand (light, buzz, sound, a small screen),
+with no lab, no chemicals and no internet.
 
 ## Run it
 

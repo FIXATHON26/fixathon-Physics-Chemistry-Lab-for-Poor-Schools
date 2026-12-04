@@ -10,7 +10,7 @@ from __future__ import annotations
 # What the firmware in firmware/project.yaml gives the website.
 HARDWARE = """\
 Inputs
-- distance: time-of-flight sensor, 20 mm to about 4000 mm, 15 readings a second. A REAL measurement \
+- distance: time-of-flight sensor, 20 mm to about 4000 mm, 30 readings a second (closer than 20 mm, or covered, gives no reading). A REAL measurement \
 of how far the nearest thing in front of the board is (a wall, a hand, a book).
 - tilt / shake / spin: 6-axis motion sensor (acceleration in g, rotation in deg/s). REAL.
 - mic: the LAPTOP's microphone (the board has none), loudness of the room. REAL but uncalibrated; \

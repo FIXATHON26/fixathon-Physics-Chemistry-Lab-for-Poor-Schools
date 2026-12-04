@@ -68,6 +68,9 @@ code:
       scr.display();
     }
   setup: |
+    // 4 x 4 zones range at 30 Hz, twice the default 8 x 8 (15 Hz): a swing, a push or
+    // a pour is sampled twice as finely. Only the nearest distance is used.
+    if (dist_ok) dist.setGridMode(VL53L5CX_Sensor::GRID_4X4);
     led.clear();
     led.show();
     lab_screen(0, 0, 0, 0, "Hands-on Lab", "Ready", "Pick an experiment");
@@ -94,7 +97,7 @@ code:
     }
 
     static unsigned long lab_last = 0;
-    if (millis() - lab_last >= 50) {
+    if (millis() - lab_last >= 33) {                 // one line per new distance reading
       lab_last = millis();
       int mm = (int)dist.getMinDistance();
 
@@ -102,7 +105,8 @@ code:
       bool hosted = lab_host_seen && millis() - lab_host_at < 1500;
       if (lab_mode != 0 && !hosted) {
         float f = 0;                                  // force, 0..1: inverse square of the gap
-        if (mm > 0 && mm < 600) { f = 60.0f / mm; f = constrain(f * f, 0.0f, 1.0f); }
+        // Below 20 mm (the sensor's minimum range) the reading means "covered", not a distance.
+        if (mm >= 20 && mm < 600) { f = 60.0f / mm; f = constrain(f * f, 0.0f, 1.0f); }
         // The motor carries an off-centre weight: the faster it spins, the harder the buzz.
         mot.setSpeed(f > 0.04f ? (int)(90 + 165 * f) : 0);
         int v = (int)(20 + 235 * f);
@@ -117,7 +121,7 @@ code:
         }
       }
 
-      // Telemetry, 20 Hz, one line: key "s", value =
+      // Telemetry, 30 Hz, one line: key "s", value =
       // [dist_mm, ax, ay, az (g), gx, gy, gz (deg/s), knob, down_mask,
       //  presses1, presses2, pressesKnob, magnet_mode]
       int mask = (b1.isPressed() ? 1 : 0) | (b2.isPressed() ? 2 : 0) | (knob.isPressed() ? 4 : 0);
