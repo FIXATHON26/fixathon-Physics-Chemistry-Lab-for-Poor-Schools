@@ -112,9 +112,14 @@
   Out.prototype.beep = function (f, ms) { if (this.beeps.length < 4) this.beeps.push({ f: f, ms: ms || 80 }); };
   Out.prototype.buzz = function (x) { if (x > this.vib) this.vib = clamp(x, 0, 1); };
   Out.prototype.hiss = function (x) { if (x > this.noise) this.noise = clamp(x, 0, 1); };
-  Out.prototype.read = function (label, value, unit, digits) {
-    this.reads.push({ label: label, value: value, unit: unit || '', digits: digits == null ? 1 : digits });
+  // Where a readout's number comes from: measured (a sensor or the microphone), calculated (a formula of
+  // measured or chosen values and true constants), simulated (a model of a virtual object) or set (chosen
+  // by the student or the plan). A missing or unknown kind is kept as given so the tests can catch it.
+  Out.prototype.read = function (label, value, unit, digits, kind) {
+    this.reads.push({ label: label, value: value, unit: unit || '', digits: digits == null ? 1 : digits, kind: kind });
   };
+  // The kind of a value taken from a 'source' parameter: the knob and a fixed value are chosen, a sensor measures.
+  function srcKind(name, sensorKind) { return name === 'knob' || name === 'fixed' ? 'set' : sensorKind; }
   Out.prototype.plot = function (name, value) { if (isFinite(value)) this.plots[name] = value; };
   // The whole experiment as the page draws it. One picture at a time: the first effect wins.
   Out.prototype.show = function (kind, state) {
@@ -241,7 +246,7 @@
     }
     if (st.out) {
       O.fill([60, 60, 60], clamp(1 - (F.t - st.outAt) / 3, 0, 1) * Math.random());
-      O.read('Flame', 'out');
+      O.read('Flame', 'out', '', null, 'simulated');
       return;
     }
     flicker(F, 0.07);
@@ -250,8 +255,8 @@
       O.add(i, mix(c1, c2, st.fw[i]), k * base * (0.45 + 0.55 * st.fl[i]));
     }
     if (p.crackle) { O.hiss(0.07 * k); if (Math.random() < 3 * F.dt) O.clicks++; }
-    O.read('Flame size', k * 100, '%', 0);
-    if (pair) O.read('Element', p.element);
+    O.read('Flame size', k * 100, '%', 0, 'simulated');
+    if (pair) O.read('Element', p.element, '', null, 'simulated');
   };
 
   // The board is a small beaker. A button fills it with that button's reagent; shaking
@@ -368,8 +373,8 @@
       O.btn[r.button - 1] = scale(hex(r.color), hand && hand.button === r.button ? 1 : 0.3);
     });
     var names = rs.filter(function (r) { return lab.added.indexOf(r.button) >= 0; }).map(function (r) { return r.name; });
-    O.read('In your hand', hand ? hand.name : '(nothing)');
-    O.read('In the big beaker', names.length ? names.join(' + ') : '(empty)');
+    O.read('In your hand', hand ? hand.name : '(nothing)', '', null, 'set');
+    O.read('In the big beaker', names.length ? names.join(' + ') : '(empty)', '', null, 'simulated');
     O.show('pour', {
       shelf: rs.map(function (r) { return { button: r.button, name: r.name, color: hex(r.color), form: r.form || 'liquid' }; }),
       hand: hand ? { button: hand.button, name: hand.name, color: hand.color, form: hand.form, level: hand.level, mixed: hand.mixed } : null,
@@ -394,8 +399,8 @@
     st.ph = clamp(st.ph, 0, 14);
     var c = indicatorColor(p.indicator, st.ph);
     O.fill(c, 1);
-    O.read('pH', st.ph, '', 1);
-    O.read('Solution is', st.ph < 6.5 ? 'acidic' : st.ph > 7.5 ? 'basic' : 'neutral');
+    O.read('pH', st.ph, '', 1, 'simulated');
+    O.read('Solution is', st.ph < 6.5 ? 'acidic' : st.ph > 7.5 ? 'basic' : 'neutral', '', null, 'simulated');
     O.plot('pH', st.ph);
   };
 
@@ -488,11 +493,11 @@
     st.tap = flow > 0.6 ? 'stream' : flow > 0 ? 'drop by drop' : 'closed';
     var nA = p.analyte_molar * p.analyte_ml, nT = p.titrant_molar * v;      // mmol
     st.ions = { left: Math.max(0, nA - nT) / nA, excess: Math.max(0, nT - nA) / nA, water: Math.min(nA, nT) / nA };
-    O.read('Titrant added', v, 'mL', 2);
-    O.read('pH', ph, '', 2);
-    if (st.done) O.read('Expected endpoint', veq, 'mL', 1);
-    O.read('Tap', st.tap);
-    if (st.verdict) O.read('Result', st.verdict);
+    O.read('Titrant added', v, 'mL', 2, 'simulated');
+    O.read('pH', ph, '', 2, 'simulated');
+    if (st.done) O.read('Expected endpoint', veq, 'mL', 1, 'simulated');
+    O.read('Tap', st.tap, '', null, 'simulated');
+    if (st.verdict) O.read('Result', st.verdict, '', null, 'simulated');
     O.plot('pH', ph);
     O.screen('Burette', v.toFixed(2) + 'mL', st.local > 0.3 && !st.done ? 'swirl to mix (shake)' : 'pH ' + ph.toFixed(1),
              c, clamp(1 - v / 50, 0, 1));
@@ -507,8 +512,8 @@
     var k = clamp(Math.abs(T - p.start_c) / Math.max(1, Math.abs(p.delta_c)), 0, 1);
     O.fill(p.delta_c >= 0 ? mix([40, 60, 120], [255, 40, 0], k) : mix([120, 60, 40], [0, 120, 255], k), 0.35 + 0.65 * k);
     if (p.delta_c > 0) O.buzz(0.12 * k);
-    O.read('Temperature (simulated)', T, '°C', 1);
-    O.read('Reaction', p.delta_c >= 0 ? 'exothermic' : 'endothermic');
+    O.read('Temperature (simulated)', T, '°C', 1, 'simulated');
+    O.read('Reaction', p.delta_c >= 0 ? 'exothermic' : 'endothermic', '', null, 'simulated');
     O.plot('Temperature °C', T);
   };
 
@@ -524,9 +529,9 @@
     var n = sparkle(F, Math.min(rate, 80), WHITE);
     if (n > 0) O.clicks += Math.min(n, 3);
     if (p.catalyst_button >= 1) O.btn[p.catalyst_button - 1] = st.cat ? [255, 200, 0] : [60, 50, 0];
-    O.read('Temperature', T, '°C', 0);
-    O.read('Reaction rate', rate, 'bubbles/s', 1);
-    O.read('Catalyst', st.cat ? 'yes' : 'none');
+    O.read('Temperature', T, '°C', 0, 'simulated');
+    O.read('Reaction rate', rate, 'bubbles/s', 1, 'simulated');
+    O.read('Catalyst', st.cat ? 'yes' : 'none', '', null, 'set');
     O.plot('Rate', rate);
   };
 
@@ -559,7 +564,7 @@
     }
     var c = mix(a, b, k);
     O.fill(c, 1);
-    if (F.g.on) O.read('Reaction time', F.g.since, 's', 1);
+    if (F.g.on) O.read('Reaction time', F.g.since, 's', 1, 'simulated');
   };
 
   impl.equilibrium = function (F) {
@@ -567,8 +572,8 @@
     var k = clamp((T - p.t_low) / ((p.t_high - p.t_low) || 1), 0, 1);
     var c = mix(hex(p.color_cold), hex(p.color_hot), k);
     O.fill(c, 1);
-    O.read('Temperature', T, '°C', 0);
-    O.read('Equilibrium position', k * 100, '% toward the endothermic side', 0);
+    O.read('Temperature', T, '°C', 0, 'simulated');
+    O.read('Equilibrium position', k * 100, '% toward the endothermic side', 0, 'simulated');
   };
 
   impl.state_of_matter = function (F) {
@@ -593,8 +598,8 @@
       F.say(['Freezing', phase > st.phase ? 'Melting' : 'Condensing', 'Boiling'][phase], 3);
     }
     st.phase = phase;
-    O.read('Temperature', T, '°C', 0);
-    O.read('State', ['solid', 'liquid', 'gas'][phase]);
+    O.read('Temperature', T, '°C', 0, 'simulated');
+    O.read('State', ['solid', 'liquid', 'gas'][phase], '', null, 'simulated');
     O.plot('Temperature °C', T);
   };
 
@@ -607,8 +612,8 @@
       var d = (Math.floor(i / 3) + (i % 3)) / 4;       // 0 at the corner, 1 at the far one
       O.add(i, c, clamp((st.x * 1.6 - d) * 2.5, 0, 1) * (0.85 + 0.15 * Math.random()));
     }
-    O.read('Spread', clamp(st.x, 0, 1) * 100, '%', 0);
-    if (p.temp_source !== 'fixed') O.read('Temperature', T, '°C', 0);
+    O.read('Spread', clamp(st.x, 0, 1) * 100, '%', 0, 'simulated');
+    if (p.temp_source !== 'fixed') O.read('Temperature', T, '°C', 0, 'simulated');
   };
 
   impl.gas_pressure = function (F) {
@@ -627,9 +632,9 @@
     for (i = 0; i < (3 - rows) * 3; i++) O.add(i, [90, 90, 90], 0.25);
     if (p.sound) O.sing(120 * P, 0.25);
     O.buzz((P - 1) / 4 * 0.5);
-    O.read('Volume', v * 100, '%', 0);
-    O.read('Pressure', P, 'atm', 2);
-    O.read('P × V', P * v, '', 2);
+    O.read('Volume', v * 100, '%', 0, 'simulated');
+    O.read('Pressure', P, 'atm', 2, 'simulated');
+    O.read('P × V', P * v, '', 2, 'simulated');
     O.plot('Pressure atm', P);
   };
 
@@ -643,9 +648,9 @@
       if (st.alive[i] && Math.random() < prob) { st.alive[i] = 0; O.clicks++; O.add(i, WHITE, 1); }
       if (st.alive[i]) { n++; O.add(i, c, 1); } else O.add(i, [30, 30, 30], 1);
     }
-    O.read('Nuclei left', n, '/ 9', 0);
-    O.read('Time', F.t - st.t0, 's', 1);
-    O.read('Half-life', p.half_life_s, 's', 1);
+    O.read('Nuclei left', n, '/ 9', 0, 'simulated');
+    O.read('Time', F.t - st.t0, 's', 1, 'simulated');
+    O.read('Half-life', p.half_life_s, 's', 1, 'set');
     O.plot('N left', n);
   };
 
@@ -663,8 +668,8 @@
     O.fill(hex(p.color), 0.06 + 0.94 * f);
     if (p.vibrate) O.buzz(f);
     if (p.sound && f > 0.02) O.sing(150 + 650 * f, 0.15 + 0.35 * f);
-    O.read('Distance', I.dist == null ? 'out of range' : I.dist / 10, I.dist == null ? '' : 'cm', 1);
-    O.read(FORCE_LABEL[p.kind] || 'Force', f * 100, '%', 0);
+    O.read('Distance', I.dist == null ? 'out of range' : I.dist / 10, I.dist == null ? '' : 'cm', 1, 'measured');
+    O.read(FORCE_LABEL[p.kind] || 'Force', f * 100, '%', 0, 'simulated');
     O.plot('Force %', f * 100);
   };
 
@@ -682,10 +687,10 @@
     var f = Math.max(st.kick, push);
     O.fill(hex(p.color), f);
     O.buzz(f);
-    O.read('Distance', I.dist == null ? 'out of range' : I.dist / 10, I.dist == null ? '' : 'cm', 1);
-    O.read('Approach speed', I.dv / 10, 'cm/s', 0);
-    O.read('Reaction force', f * 100, '%', 0);
-    if (st.last) O.read('Last impact speed', st.last / 10, 'cm/s', 0);
+    O.read('Distance', I.dist == null ? 'out of range' : I.dist / 10, I.dist == null ? '' : 'cm', 1, 'measured');
+    O.read('Approach speed', I.dv / 10, 'cm/s', 0, 'measured');
+    O.read('Reaction force', f * 100, '%', 0, 'simulated');
+    if (st.last) O.read('Last impact speed', st.last / 10, 'cm/s', 0, 'measured');
     O.plot('Reaction force %', f * 100);
   };
 
@@ -696,9 +701,9 @@
     O.bar(k, x >= 0 ? [255, 40, 40] : [40, 90, 255]);
     O.buzz(k * 0.8);
     if (k > 0.03) O.sing(220 + 440 * k, 0.2 + 0.2 * k);
-    O.read('Stretch x', x * 100, 'cm', 1);
-    O.read('Force F = kx', force, 'N', 2);
-    O.read('Elastic energy', 0.5 * p.k_n_per_m * x * x, 'J', 3);
+    O.read('Stretch x', x * 100, 'cm', 1, 'calculated');
+    O.read('Force F = kx', force, 'N', 2, 'simulated');
+    O.read('Elastic energy', 0.5 * p.k_n_per_m * x * x, 'J', 3, 'simulated');
     O.plot('F (N)', force);
   };
 
@@ -718,9 +723,9 @@
     st.flash = (st.flash || 0) * Math.exp(-F.dt * 14);
     O.fill([40, 255, 80], st.flash);
     st.cps = st.cps == null ? rate : lerp(st.cps, n / F.dt, 0.05);
-    O.read('Count rate', st.cps, 'counts/s', 1);
-    O.read('Distance', I.dist == null ? 'out of range' : I.dist / 10, I.dist == null ? '' : 'cm', 1);
-    if (p.shields) O.read('Shield', shield);
+    O.read('Count rate', st.cps, 'counts/s', 1, 'simulated');
+    O.read('Distance', I.dist == null ? 'out of range' : I.dist / 10, I.dist == null ? '' : 'cm', 1, 'measured');
+    if (p.shields) O.read('Shield', shield, '', null, 'set');
     O.plot('Count rate', st.cps);
   };
 
@@ -731,33 +736,33 @@
     O.sing(f, 0.4);
     var k = clamp(v / 60, -1, 1);
     O.fill(k >= 0 ? mix([120, 120, 120], [40, 80, 255], k) : mix([120, 120, 120], [255, 50, 30], -k), 0.8);
-    O.read('Real speed', I.dv / 10, 'cm/s', 0);
-    O.read('Pitch heard', f, 'Hz', 0);
-    O.read('Motion', v > 2 ? 'approaching → pitch rises' : v < -2 ? 'moving away → pitch falls' : 'still');
+    O.read('Real speed', I.dv / 10, 'cm/s', 0, 'measured');
+    O.read('Pitch heard', f, 'Hz', 0, 'simulated');
+    O.read('Motion', v > 2 ? 'approaching → pitch rises' : v < -2 ? 'moving away → pitch falls' : 'still', '', null, 'simulated');
     O.plot('Frequency Hz', f);
   };
 
   impl.sonar = function (F) {
     var p = F.p, st = F.st, I = F.I, O = F.O;
     if (I.dist == null || I.dist > p.max_mm) {
-      O.read('Distance', 'no target');
+      O.read('Distance', 'no target', '', null, 'measured');
       return;
     }
     var k = clamp(I.dist / p.max_mm, 0, 1), gap = 0.07 + 0.9 * k;
     if (st.next == null || F.t >= st.next) { st.next = F.t + gap; O.beep(1400 - 800 * k, 45); st.ping = 1; }
     st.ping = (st.ping || 0) * Math.exp(-F.dt * 10);
     O.bar(1 - k, mix([0, 255, 90], [255, 40, 0], 1 - k), 0.4 + 0.6 * st.ping);
-    O.read('Distance', I.dist / 10, 'cm', 1);
-    O.read('Echo time (sound)', 2 * I.dist / 1000 / VSOUND * 1000, 'ms', 2);
+    O.read('Distance', I.dist / 10, 'cm', 1, 'measured');
+    O.read('Echo time (sound)', 2 * I.dist / 1000 / VSOUND * 1000, 'ms', 2, 'calculated');
     O.plot('Distance cm', I.dist / 10);
   };
 
   impl.motion_graph = function (F) {
     var p = F.p, I = F.I, O = F.O;
-    if (I.dist == null) { O.read('Distance', 'out of range'); return; }
+    if (I.dist == null) { O.read('Distance', 'out of range', '', null, 'measured'); return; }
     O.bar(1 - clamp(I.dist / 1500, 0, 1), [0, 200, 255]);
-    O.read('Distance', I.dist / 10, 'cm', 1);
-    O.read('Speed', -I.dv / 10, 'cm/s', 0);            // + = moving away, as in a textbook x-t graph
+    O.read('Distance', I.dist / 10, 'cm', 1, 'measured');
+    O.read('Speed', -I.dv / 10, 'cm/s', 0, 'measured');            // + = moving away, as in a textbook x-t graph
     if (p.show !== 'velocity') O.plot('Distance cm', I.dist / 10);
     if (p.show !== 'distance') O.plot('Speed cm/s', -I.dv / 10);
   };
@@ -776,8 +781,8 @@
       O.add(i, c, clamp(1 - d, 0, 1));
       O.add(i, [0, 20, 60], 0.3);
     }
-    O.read('Tilt', I.tilt, '°', 1);
-    O.read('Acceleration down the slope g·sinθ', G * Math.sin(I.tilt * Math.PI / 180), 'm/s²', 2);
+    O.read('Tilt', I.tilt, '°', 1, 'measured');
+    O.read('Acceleration down the slope g·sinθ', G * Math.sin(I.tilt * Math.PI / 180), 'm/s²', 2, 'calculated');
   };
 
   impl.inclinometer = function (F) {
@@ -787,10 +792,10 @@
       st.mu = Math.tan(th); st.at = I.tilt;
       O.beep(880, 100); F.say('Recorded: θ = ' + I.tilt.toFixed(1) + '°, μ = ' + st.mu.toFixed(2), 6);
     }
-    O.read('Angle θ', I.tilt, '°', 1);
-    O.read('g·sinθ', G * Math.sin(th), 'm/s²', 2);
-    O.read('tanθ', Math.tan(clamp(th, 0, 1.5)), '', 2);
-    if (st.mu != null) O.read('Recorded μ', st.mu, '(θ=' + st.at.toFixed(1) + '°)', 2);
+    O.read('Angle θ', I.tilt, '°', 1, 'measured');
+    O.read('g·sinθ', G * Math.sin(th), 'm/s²', 2, 'calculated');
+    O.read('tanθ', Math.tan(clamp(th, 0, 1.5)), '', 2, 'calculated');
+    if (st.mu != null) O.read('Recorded μ', st.mu, '(θ=' + st.at.toFixed(1) + '°)', 2, 'calculated');
     O.plot('Angle °', I.tilt);
   };
 
@@ -809,11 +814,11 @@
       }
     }
     if (!falling) O.fill([0, 40, 120], 0.4);
-    O.read('Total acceleration', I.amag, 'g', 2);
+    O.read('Total acceleration', I.amag, 'g', 2, 'measured');
     if (st.last != null) {
-      O.read('Fall time t', st.last * 1000, 'ms', 0);
-      O.read('h = ½gt²', st.h * 100, 'cm', 0);
-      O.read('Landing speed gt', G * st.last, 'm/s', 2);
+      O.read('Fall time t', st.last * 1000, 'ms', 0, 'measured');
+      O.read('h = ½gt²', st.h * 100, 'cm', 0, 'calculated');
+      O.read('Landing speed gt', G * st.last, 'm/s', 2, 'calculated');
     }
     O.plot('Acceleration g', I.amag);
   };
@@ -828,10 +833,10 @@
     }
     var k = clamp(st.lv / 2, 0, 1);
     O.fill(hex(p.color), k); O.buzz(k);
-    O.read('Acceleration now', I.amag, 'g', 2);
+    O.read('Acceleration now', I.amag, 'g', 2, 'measured');
     if (st.peak != null) {
-      O.read('Last impact peak', st.peak, 'g', 2);
-      O.read('Impact force F = ma', p.mass_kg * st.peak * G, 'N', 2);
+      O.read('Last impact peak', st.peak, 'g', 2, 'measured');
+      O.read('Impact force F = ma', p.mass_kg * st.peak * G, 'N', 2, 'calculated');
     }
     O.plot('Acceleration g', I.amag);
   };
@@ -861,12 +866,12 @@
     if (st.Ts && st.Ts.length >= 2) {
       var sum = 0; for (i = 0; i < st.Ts.length; i++) sum += st.Ts[i];
       var Tm = sum / st.Ts.length;
-      O.read('Period T', Tm, 's', 3);
-      O.read('Frequency', 1 / Tm, 'Hz', 2);
-      if (p.length_cm > 0) O.read('g = 4π²L/T²', 4 * Math.PI * Math.PI * (p.length_cm / 100) / (Tm * Tm), 'm/s²', 2);
-      else O.read('Equivalent length L', G * Tm * Tm / (4 * Math.PI * Math.PI) * 100, 'cm', 1);
+      O.read('Period T', Tm, 's', 3, 'measured');
+      O.read('Frequency', 1 / Tm, 'Hz', 2, 'calculated');
+      if (p.length_cm > 0) O.read('g = 4π²L/T²', 4 * Math.PI * Math.PI * (p.length_cm / 100) / (Tm * Tm), 'm/s²', 2, 'calculated');
+      else O.read('Equivalent length L', G * Tm * Tm / (4 * Math.PI * Math.PI) * 100, 'cm', 1, 'calculated');
       O.plot('Period s', Tm);
-    } else O.read('Period T', 'let it swing a few times…');
+    } else O.read('Period T', 'let it swing a few times…', '', null, 'measured');
     O.plot('Rotation °/s', s);
   };
 
@@ -878,10 +883,10 @@
     O.add(ring[at], [0, 220, 255], 1); O.add(ring[(at + 7) % 8], [0, 220, 255], 0.35);
     O.add(4, [255, 255, 255], clamp(a / 20, 0.05, 1));
     if (w > 0.5) O.sing(150 + w * 40, 0.2);
-    O.read('Angular speed ω', w, 'rad/s', 2);
-    O.read('Spin', I.gyro / 6, 'rpm', 0);
-    O.read('Centripetal acceleration ω²r', a, 'm/s²', 2);
-    O.read('That is', a / G, 'g', 2);
+    O.read('Angular speed ω', w, 'rad/s', 2, 'measured');
+    O.read('Spin', I.gyro / 6, 'rpm', 0, 'measured');
+    O.read('Centripetal acceleration ω²r', a, 'm/s²', 2, 'calculated');
+    O.read('That is', a / G, 'g', 2, 'calculated');
     O.plot('a (m/s²)', a);
   };
 
@@ -891,14 +896,14 @@
     var k = clamp(I.adev / (p.threshold_g * 3), 0, 1);
     O.bar(k, heatColor(k));
     if (I.adev > p.threshold_g) { O.sing(880, 0.4); O.msg = 'Tremor detected!'; }
-    O.read('Vibration', I.adev, 'g', 3);
-    O.read('Recent peak', st.peak, 'g', 3);
+    O.read('Vibration', I.adev, 'g', 3, 'measured');
+    O.read('Recent peak', st.peak, 'g', 3, 'measured');
     O.plot('Vibration g', I.adev);
   };
 
   impl.energy = function (F) {
     var p = F.p, I = F.I, O = F.O;
-    if (I.dist == null) { O.read('Height', 'out of range'); return; }
+    if (I.dist == null) { O.read('Height', 'out of range', '', null, 'measured'); return; }
     var h = I.dist / 1000, v = I.dv / 1000, pe = p.mass_kg * G * h, ke = 0.5 * p.mass_kg * v * v;
     var full = p.mass_kg * G * p.max_height_cm / 100;
     var nP = clamp(pe / full, 0, 1) * 9, nK = clamp(ke / full, 0, 1) * 9;
@@ -906,10 +911,10 @@
       O.add(BAR[i], [40, 90, 255], clamp(nP - i, 0, 1));
       O.add(BAR[8 - i], [255, 40, 30], clamp(nK - i, 0, 1));
     }
-    O.read('Height h', h * 100, 'cm', 1);
-    O.read('Speed v', Math.abs(v), 'm/s', 2);
-    O.read('Potential mgh', pe, 'J', 3);
-    O.read('Kinetic ½mv²', ke, 'J', 3);
+    O.read('Height h', h * 100, 'cm', 1, 'measured');
+    O.read('Speed v', Math.abs(v), 'm/s', 2, 'measured');
+    O.read('Potential mgh', pe, 'J', 3, 'calculated');
+    O.read('Kinetic ½mv²', ke, 'J', 3, 'calculated');
     O.plot('Potential J', pe); O.plot('Kinetic J', ke);
   };
 
@@ -917,8 +922,8 @@
     var p = F.p, I = F.I, O = F.O, lv = I.mic * 100;
     O.bar(I.mic, mix([0, 230, 90], [255, 30, 0], I.mic));
     if (lv > p.threshold) { O.msg = 'Too loud!'; O.buzz(0.4); }
-    O.read('Loudness', lv, '%', 0);
-    O.read('Relative level', I.mic > 0.001 ? 20 * Math.log(I.mic) / Math.LN10 : -60, 'dB', 0);
+    O.read('Loudness', lv, '%', 0, 'measured');
+    O.read('Relative level', I.mic > 0.001 ? 20 * Math.log(I.mic) / Math.LN10 : -60, 'dB', 0, 'calculated');
     O.plot('Loudness %', lv);
   };
 
@@ -932,11 +937,11 @@
     if (F.g.on) O.sing(f, 0.45);
     var semis = 12 * Math.log(f / 440) / Math.LN2 + 57;          // 0 = C0
     O.fill(hsv(((semis % 12) + 12) % 12 * 30, 1, 1), 0.8);
-    O.read('Frequency f', f, 'Hz', 0);
-    O.read('Period T', 1000 / f, 'ms', 2);
-    O.read('Wavelength λ = v/f', VSOUND / f * 100, 'cm', 1);
+    O.read('Frequency f', f, 'Hz', 0, 'set');
+    O.read('Period T', 1000 / f, 'ms', 2, 'calculated');
+    O.read('Wavelength λ = v/f', VSOUND / f * 100, 'cm', 1, 'calculated');
     var n = Math.round(semis);
-    O.read('Nearest note', NOTES[((n % 12) + 12) % 12] + Math.floor(n / 12));
+    O.read('Nearest note', NOTES[((n % 12) + 12) % 12] + Math.floor(n / 12), '', null, 'calculated');
   };
 
   impl.resonance = function (F) {
@@ -947,9 +952,9 @@
     O.fill(mix([0, 60, 255], [255, 30, 0], a), 0.1 + 0.9 * a);
     O.buzz(a); O.sing(f, 0.15 + 0.35 * a);
     if (a > 0.9) O.msg = 'Resonance!';
-    O.read('Driving frequency', f, 'Hz', 0);
-    O.read('Natural frequency', p.natural_hz, 'Hz', 0);
-    O.read('Amplitude', a * 100, '%', 0);
+    O.read('Driving frequency', f, 'Hz', 0, 'set');
+    O.read('Natural frequency', p.natural_hz, 'Hz', 0, 'set');
+    O.read('Amplitude', a * 100, '%', 0, 'simulated');
     O.plot('Amplitude %', a * 100);
   };
 
@@ -959,9 +964,9 @@
     var env = Math.abs(Math.cos(Math.PI * fb * F.t));
     O.sing(p.f1_hz, 0.35); O.tone2 = { f: f2, vol: 0.35 };
     O.fill([255, 200, 0], fb < 0.05 ? 1 : env);
-    O.read('f₁', p.f1_hz, 'Hz', 0);
-    O.read('f₂', f2, 'Hz', 0);
-    O.read('Beat frequency |f₁ − f₂|', fb, 'Hz', 0);
+    O.read('f₁', p.f1_hz, 'Hz', 0, 'set');
+    O.read('f₂', f2, 'Hz', 0, 'set');
+    O.read('Beat frequency |f₁ − f₂|', fb, 'Hz', 0, 'calculated');
   };
 
   impl.wave = function (F) {
@@ -972,9 +977,9 @@
       var y = Math.sin(st.ph - (i % 3) * 2.1);            // wavelength = 3 columns
       O.add(i, c, clamp(1 - Math.abs((1 - Math.floor(i / 3)) - y) * 0.9, 0, 1));
     }
-    O.read('Frequency f', f, 'Hz', 2);
-    O.read('Wavelength λ', 3, 'pixels', 0);
-    O.read('Wave speed v = fλ', f * 3, 'pixels/s', 1);
+    O.read('Frequency f', f, 'Hz', 2, 'set');
+    O.read('Wavelength λ', 3, 'pixels', 0, 'set');
+    O.read('Wave speed v = fλ', f * 3, 'pixels/s', 1, 'calculated');
   };
 
   impl.color_mixing = function (F) {
@@ -993,8 +998,8 @@
     O.fill(c, 1);
     var key = (c[0] ? 'R' : '') + (c[1] ? 'G' : '') + (c[2] ? 'B' : '');
     var names = { '': 'black', R: 'red', G: 'green', B: 'blue', RG: 'yellow', RB: 'magenta', GB: 'cyan', RGB: 'white' };
-    O.read('Result', names[key]);
-    O.read('Mode', p.mode === 'subtractive' ? 'subtractive (pigment / filters)' : 'additive (light)');
+    O.read('Result', names[key], '', null, 'calculated');
+    O.read('Mode', p.mode === 'subtractive' ? 'subtractive (pigment / filters)' : 'additive (light)', '', null, 'set');
   };
 
   impl.circuit = function (F) {
@@ -1008,11 +1013,11 @@
     if (p.load !== 'bulb') O.spin = Math.max(O.spin, k);
     O.btn[0] = st.sw[0] ? [0, 255, 60] : [90, 0, 0];
     if (p.mode !== 'single') O.btn[1] = st.sw[1] ? [0, 255, 60] : [90, 0, 0];
-    O.read('Circuit', closed ? 'closed' : 'open');
-    O.read('Voltage V', p.voltage, 'V', 1);
-    O.read('Total resistance R', R, 'Ω', 0);
-    O.read('Current I = V/R', cur * 1000, 'mA', 0);
-    O.read('Bulb power', cur * cur * p.r_bulb, 'W', 2);
+    O.read('Circuit', closed ? 'closed' : 'open', '', null, 'set');
+    O.read('Voltage V', p.voltage, 'V', 1, 'set');
+    O.read('Total resistance R', R, 'Ω', 0, 'set');
+    O.read('Current I = V/R', cur * 1000, 'mA', 0, 'simulated');
+    O.read('Bulb power', cur * cur * p.r_bulb, 'W', 2, 'simulated');
     O.plot('Current mA', cur * 1000);
   };
 
@@ -1037,9 +1042,9 @@
       } else if (F.t - st.t0 > 3) st.mode = 'idle';
     }
     if (st.last != null) {
-      O.read('Reaction time', st.last, 'ms', 0);
-      O.read('Best', st.best, 'ms', 0);
-      O.read('A ruler would fall', 0.5 * G * Math.pow(st.last / 1000, 2) * 100, 'cm', 1);
+      O.read('Reaction time', st.last, 'ms', 0, 'measured');
+      O.read('Best', st.best, 'ms', 0, 'measured');
+      O.read('A ruler would fall', 0.5 * G * Math.pow(st.last / 1000, 2) * 100, 'cm', 1, 'calculated');
     }
   };
 
@@ -1055,11 +1060,11 @@
         O.hiss(a * clamp(1.2 / km, 0.25, 1)); O.buzz(a * 0.6);
         st.heard = true;
       }
-      if (age < delay) O.read('Since the flash', age, 's', 1);
+      if (age < delay) O.read('Since the flash', age, 's', 1, 'measured');
       if (age > delay + 2) st.t0 = null;
     } else O.fill([10, 10, 40], 1);
-    O.read('Storm distance', km, 'km', 1);
-    O.read('Thunder delay = distance / speed of sound', delay, 's', 1);
+    O.read('Storm distance', km, 'km', 1, 'set');
+    O.read('Thunder delay = distance / speed of sound', delay, 's', 1, 'calculated');
   };
 
   impl.lever = function (F) {
@@ -1078,13 +1083,13 @@
     O.add(3 - 3 * tip, c, k); O.add(4, c, k); O.add(5 + 3 * tip, c, k);
     O.add(7, WHITE, 0.2);
     O.btn[0] = [255, 190, 0]; O.btn[1] = [255, 190, 0]; O.btn[2] = [120, 120, 120];
-    O.read('Left force F₁', f1, 'N', 2);
-    O.read('Left arm L₁', l1, 'cm', 1);
-    O.read('Left moment F₁L₁', m1, 'N·cm', 1);
-    O.read('Right force F₂', f2, 'N', 2);
-    O.read('Right arm L₂', l2, 'cm', 1);
-    O.read('Right moment F₂L₂', m2, 'N·cm', 1);
-    O.read('Beam', bal ? 'balanced' : tip < 0 ? 'tips left' : tip > 0 ? 'tips right' : 'empty');
+    O.read('Left force F₁', f1, 'N', 2, 'set');
+    O.read('Left arm L₁', l1, 'cm', 1, 'set');
+    O.read('Left moment F₁L₁', m1, 'N·cm', 1, 'simulated');
+    O.read('Right force F₂', f2, 'N', 2, 'set');
+    O.read('Right arm L₂', l2, 'cm', 1, 'set');
+    O.read('Right moment F₂L₂', m2, 'N·cm', 1, 'simulated');
+    O.read('Beam', bal ? 'balanced' : tip < 0 ? 'tips left' : tip > 0 ? 'tips right' : 'empty', '', null, 'simulated');
   };
 
   var LIQUIDS = { water: ['water', 1000], salt_water: ['salt water', 1030], oil: ['oil', 900], alcohol: ['alcohol', 790] };   // kg/m³
@@ -1105,12 +1110,12 @@
       O.add(BAR[i], [20, 90, 255], a);
       O.add(BAR[i], [120, 90, 50], 0.3 * (1 - a));
     }
-    O.read('Depth of the block', frac * p.block_height_cm, 'cm', 1);
-    O.read('Immersed volume V', frac * p.block_volume_cm3, 'cm³', 0);
-    O.read('Buoyant force F = ρgV', fb, 'N', 2);
-    O.read('Balance reading', reading, 'N', 2);
-    O.read('Block', floats ? 'floating' : frac >= 1 ? 'fully under' : frac > 0 ? 'partly under' : 'in air');
-    O.read('Density of ' + liq[0], liq[1], 'kg/m³', 0);
+    O.read('Depth of the block', frac * p.block_height_cm, 'cm', 1, 'calculated');
+    O.read('Immersed volume V', frac * p.block_volume_cm3, 'cm³', 0, 'simulated');
+    O.read('Buoyant force F = ρgV', fb, 'N', 2, 'simulated');
+    O.read('Balance reading', reading, 'N', 2, 'simulated');
+    O.read('Block', floats ? 'floating' : frac >= 1 ? 'fully under' : frac > 0 ? 'partly under' : 'in air', '', null, 'simulated');
+    O.read('Density of ' + liq[0], liq[1], 'kg/m³', 0, 'set');
     O.plot('Balance reading N', reading);
   };
 
@@ -1253,20 +1258,20 @@
     st.hist.push([F.t, st.phi, cur]);
     while (st.hist.length && st.hist[0][0] < F.t - 8) st.hist.shift();
     var faceTxt = face > 0 ? 'N' : face < 0 ? 'S' : 'none';
-    O.read('Coil turns', turns, '', 0);
-    O.read('Magnet pole toward the coil', st.pole > 0 ? 'N' : 'S');
+    O.read('Coil turns', turns, '', 0, 'set');
+    O.read('Magnet pole toward the coil', st.pole > 0 ? 'N' : 'S', '', null, 'set');
     if (p.motion === 'distance') {
-      O.read('Distance to the coil', I.dist == null ? 'out of range' : I.dist / 10, I.dist == null ? '' : 'cm', 1);
-      O.read('Approach speed', speed, 'cm/s', 0);
-    } else if (p.motion === 'spin') O.read('Rotation', speed, 'turns/s', 2);
-    else O.read('Shaking', speed, 'g', 2);
-    if (p.motion !== 'shake') O.read('Flux through the coil', st.phi, 'units', 1);
-    O.read('Induced current (simulated)', cur, 'mA', 1);
+      O.read('Distance to the coil', I.dist == null ? 'out of range' : I.dist / 10, I.dist == null ? '' : 'cm', 1, 'measured');
+      O.read('Approach speed', speed, 'cm/s', 0, 'measured');
+    } else if (p.motion === 'spin') O.read('Rotation', speed, 'turns/s', 2, 'measured');
+    else O.read('Shaking', speed, 'g', 2, 'measured');
+    if (p.motion !== 'shake') O.read('Flux through the coil', st.phi, 'units', 1, 'simulated');
+    O.read('Induced current (simulated)', cur, 'mA', 1, 'simulated');
     if (p.motion === 'distance') {
       O.read('Motion', I.dist == null ? 'no reading' : speed > 0 ? 'approaching' : speed < 0 ? 'moving away → current reverses'
-             : flipping ? 'turning round' : 'still → no current');
+             : flipping ? 'turning round' : 'still → no current', '', null, 'measured');
       O.read("Coil's near face", faceTxt + (!face ? '' : flipping ? ': resists the turn'
-             : face === st.pole ? ': pushes the magnet away' : ': pulls the magnet back'));
+             : face === st.pole ? ': pushes the magnet away' : ': pulls the magnet back'), '', null, 'simulated');
     }
     if (p.motion !== 'shake') O.plot('Flux', st.phi);
     O.plot('Induced current mA', cur);
@@ -1280,7 +1285,7 @@
     var p = F.p, st = F.st, I = F.I, O = F.O, f = p.focal_cm, u, i;
     st.u = st.v = st.m = null; st.sharp = 0; st.blur = null; st.isSharp = false;
     if (p.u_source === 'knob') u = Math.max(1, p.start_cm + I.knob);
-    else if (I.dist == null) { O.read('Object distance u', 'out of range'); O.screen('Lens', '--', 'point at the candle'); return; }
+    else if (I.dist == null) { O.read('Object distance u', 'out of range', '', null, 'measured'); O.screen('Lens', '--', 'point at the candle'); return; }
     else u = I.dist / 10;
     st.u = u;
     var S = p.screen_cm;
@@ -1291,11 +1296,11 @@
       O.beep(880, 120); st.beepT = F.t;
     }
     st.side = side;
-    O.read('Object distance u', u, 'cm', 1);
-    O.read('Focal length f', f, 'cm', 1);
+    O.read('Object distance u', u, 'cm', 1, p.u_source === 'knob' ? 'set' : 'measured');
+    O.read('Focal length f', f, 'cm', 1, 'set');
     if (Math.abs(u - f) < 0.05) {
       O.msg = 'u = f: no image, the rays leave parallel';
-      O.read('Image', 'none (u = f)');
+      O.read('Image', 'none (u = f)', '', null, 'simulated');
       O.screen('No image', 'u = f', 'rays leave parallel');
       return;
     }
@@ -1304,9 +1309,9 @@
     var kind = real ? 'real, inverted, ' + (side === 0 ? 'same size' : m > 1 ? 'enlarged' : 'reduced')
       : 'virtual, upright, enlarged';
     var note = (real ? 'inverted, ' : 'upright, ') + (side === 0 ? 'same size' : m > 1 ? 'bigger' : 'smaller');   // fits the small screen whole
-    O.read('Image distance v', v, real ? 'cm' : 'cm (virtual: on the candle\'s side)', 1);
-    O.read('Magnification', m, '×', 2);
-    O.read('Image', kind);
+    O.read('Image distance v', v, real ? 'cm' : 'cm (virtual: on the candle\'s side)', 1, 'simulated');
+    O.read('Magnification', m, '×', 2, 'simulated');
+    O.read('Image', kind, '', null, 'simulated');
     if (!S) {
       var n = clamp(m * 3, 0.5, 9), c = real ? [255, 150, 30] : [50, 110, 255];
       for (i = 0; i < 9; i++) O.add(real ? BAR[8 - i] : BAR[i], c, clamp(n - i, 0, 1));   // inverted hangs from the top
@@ -1370,9 +1375,9 @@
     O.add(stemAt, stem, b * sharp);
     O.add(4, stem, b * sharp);
     O.add(flameAt, flame, b);
-    O.read('Lens to screen', lensToScreen, 'cm', 1);
+    O.read('Lens to screen', lensToScreen, 'cm', 1, 'simulated');
     O.read('Image on the screen', isSharp ? 'sharp' : lensToScreen <= 0 ? 'none: the lens is past the screen'
-      : !real ? 'none: a virtual image cannot reach a screen' : 'blurred: move the lens');
+      : !real ? 'none: a virtual image cannot reach a screen' : 'blurred: move the lens', '', null, 'simulated');
     if (!st.canFocus) O.msg = 'The screen is nearer than 4f: no lens position gives a sharp image';
     O.plot('Sharpness %', sharp * 100);
     O.screen(isSharp ? 'SHARP' : 'Blurred', isSharp ? 'x' + m.toFixed(1) : Math.round(sharp * 100) + '%',
@@ -1400,12 +1405,12 @@
       O.add(3 + i, med[2], 0.2);
       O.add(6 + i, c, clamp(1 - Math.abs(i - (1 + so)), 0, 1));
     }
-    if (!mirror) O.read('Refractive index of ' + med[0], n, '', 2);
-    O.read('Angle of incidence', a, '°', 1);
-    O.read(tir || mirror ? 'Angle of reflection' : 'Angle of refraction', b, '°', 1);
-    if (!mirror && out) O.read('Critical angle', Math.asin(1 / n) * 180 / Math.PI, '°', 1);
+    if (!mirror) O.read('Refractive index of ' + med[0], n, '', 2, 'set');
+    O.read('Angle of incidence', a, '°', 1, p.angle_source === 'knob' ? 'set' : 'measured');
+    O.read(tir || mirror ? 'Angle of reflection' : 'Angle of refraction', b, '°', 1, 'simulated');
+    if (!mirror && out) O.read('Critical angle', Math.asin(1 / n) * 180 / Math.PI, '°', 1, 'simulated');
     O.read('Ray', mirror ? 'reflected' : tir ? 'totally reflected' : a === 0 ? 'straight through'
-      : out ? med[0] + ' → air: bends away from the normal' : 'air → ' + med[0] + ': bends toward the normal');
+      : out ? med[0] + ' → air: bends away from the normal' : 'air → ' + med[0] + ': bends toward the normal', '', null, 'simulated');
     O.plot('Incidence °', a);
     O.plot(tir || mirror ? 'Reflection °' : 'Refraction °', b);
   };
@@ -1432,7 +1437,7 @@
         F.say('Landed ' + s.R.toFixed(2) + ' m away after ' + s.T.toFixed(2) + ' s', 6);
       } else {
         dot(2 * s.w * k, 2 * s.h * 4 * k * (1 - k), 1);                // the grid is the longest range wide, the greatest height tall
-        O.read('In flight', k * s.T, 's', 2);
+        O.read('In flight', k * s.T, 's', 2, 'simulated');
         O.plot('Height m', s.H * 4 * k * (1 - k));
       }
     }
@@ -1442,12 +1447,12 @@
       if (!s) O.msg = (p.angle_source === 'fixed' ? 'Press button ' : 'Tilt to aim, then press button ') + p.fire_button + ' to fire';
     }
     O.btn[p.fire_button - 1] = [255, 255, 255];
-    O.read('Launch angle θ', st.fly ? s.deg : deg, '°', 1);
-    O.read('Launch speed v', st.fly ? s.v : v, 'm/s', 1);
+    O.read('Launch angle θ', st.fly ? s.deg : deg, '°', 1, p.angle_source === 'fixed' ? 'set' : 'measured');
+    O.read('Launch speed v', st.fly ? s.v : v, 'm/s', 1, 'set');
     if (st.last) {
-      O.read('Range R', st.last.R, 'm (at ' + st.last.deg.toFixed(0) + '°, ' + st.last.v.toFixed(1) + ' m/s)', 2);
-      O.read('Greatest height H', st.last.H, 'm', 2);
-      O.read('Time of flight T', st.last.T, 's', 2);
+      O.read('Range R', st.last.R, 'm (at ' + st.last.deg.toFixed(0) + '°, ' + st.last.v.toFixed(1) + ' m/s)', 2, 'simulated');
+      O.read('Greatest height H', st.last.H, 'm', 2, 'simulated');
+      O.read('Time of flight T', st.last.T, 's', 2, 'simulated');
     }
   };
 
@@ -1479,10 +1484,10 @@
     }
     if (!st.run && !st.last) O.msg = 'Press the knob to let the cart go';
     O.btn[0] = [255, 160, 0]; O.btn[1] = [90, 60, 0]; O.btn[2] = [0, 255, 60];
-    O.read('Force F', force, 'N', 2);
-    O.read('Mass m', m, 'kg', 2);
-    O.read('Acceleration a = F/m', a, 'm/s²', 2);
-    if (st.last) O.read('Time for the track', st.last.T, 's (F = ' + st.last.f.toFixed(1) + ' N, m = ' + st.last.m.toFixed(2) + ' kg)', 2);
+    O.read('Force F', force, 'N', 2, 'set');
+    O.read('Mass m', m, 'kg', 2, 'set');
+    O.read('Acceleration a = F/m', a, 'm/s²', 2, 'simulated');
+    if (st.last) O.read('Time for the track', st.last.T, 's (F = ' + st.last.f.toFixed(1) + ' N, m = ' + st.last.m.toFixed(2) + ' kg)', 2, 'simulated');
   };
 
   impl.oscillation = function (F) {
@@ -1509,11 +1514,11 @@
     if (st.Ts && st.Ts.length >= 2) {
       var sum = 0; for (i = 0; i < st.Ts.length; i++) sum += st.Ts[i];
       var Tm = sum / st.Ts.length;
-      O.read('Period T', Tm, 's', 2);
-      O.read('Frequency f', 1 / Tm, 'Hz', 2);
-      O.read('Spring constant k = 4π²m/T²', 4 * Math.PI * Math.PI * p.mass_kg / (Tm * Tm), 'N/m', 1);
+      O.read('Period T', Tm, 's', 2, 'measured');
+      O.read('Frequency f', 1 / Tm, 'Hz', 2, 'calculated');
+      O.read('Spring constant k = 4π²m/T²', 4 * Math.PI * Math.PI * p.mass_kg / (Tm * Tm), 'N/m', 1, 'calculated');
       O.plot('Period s', Tm);
-    } else O.read('Period T', 'waiting for a steady bounce…');
+    } else O.read('Period T', 'waiting for a steady bounce…', '', null, 'measured');
     O.plot('Bounce acceleration g', s);
   };
 
@@ -1531,11 +1536,11 @@
     O.bar(n / 9, [190, 200, 255]);
     O.buzz(clamp(s / 180, 0, 1) * 0.8);
     O.btn[0] = [255, 140, 0]; O.btn[1] = [90, 50, 0]; O.btn[2] = st.core ? [190, 200, 255] : [40, 40, 55];
-    O.read('Turns N', st.turns, '', 0);
-    O.read('Current I', amps, 'A', 2);
-    O.read('Iron core', st.core ? 'in' : 'out');
-    O.read('Strength', s, st.core ? '(N × I × ' + p.core_factor + ')' : '(N × I)', 1);
-    O.read('Paper clips picked up', n, '', 0);
+    O.read('Turns N', st.turns, '', 0, 'set');
+    O.read('Current I', amps, 'A', 2, 'set');
+    O.read('Iron core', st.core ? 'in' : 'out', '', null, 'set');
+    O.read('Strength', s, st.core ? '(N × I × ' + p.core_factor + ')' : '(N × I)', 1, 'simulated');
+    O.read('Paper clips picked up', n, '', 0, 'simulated');
     O.plot('Strength', s);
   };
 
@@ -1560,14 +1565,14 @@
       if (boiling && Math.random() < 5 * F.dt) O.clicks++;
       var c = heatColor(st.T[j] / 100), k = boiling ? 0.6 + 0.4 * Math.random() : 1;
       for (i = 0; i < 3; i++) O.add(i * 3 + j * 2, c, k);
-      O.read(names[j], st.T[j], boiling ? '°C (boiling)' : '°C', 1);
+      O.read(names[j], st.T[j], boiling ? '°C (boiling)' : '°C', 1, 'simulated');
       O.plot(names[j] + ' °C', st.T[j]);
     }
     if (F.g.on) O.add(7, [255, 80, 0], 0.5);                           // the heaters are on
     O.btn[p.reset_button - 1] = [120, 120, 120];
-    O.read('Heating time', st.secs, 's', 1);
-    O.read('Heat given to each Q = Pt', p.power_w * st.secs, 'J', 0);
-    O.read('Heaters', F.g.on ? 'on' : 'off');
+    O.read('Heating time', st.secs, 's', 1, 'measured');
+    O.read('Heat given to each Q = Pt', p.power_w * st.secs, 'J', 0, 'calculated');
+    O.read('Heaters', F.g.on ? 'on' : 'off', '', null, 'set');
   };
 
   impl.stopwatch = function (F) {
@@ -1580,14 +1585,14 @@
     if (I.press[3]) { st.acc = 0; st.t0 = null; }
     var t = st.acc + (st.t0 != null ? F.t - st.t0 : 0);
     O.add(4, st.t0 != null ? [0, 255, 60] : [255, 160, 0], st.t0 != null && (t % 1) > 0.5 ? 0.2 : 1);
-    O.read('Stopwatch', t, 's', 2);
+    O.read('Stopwatch', t, 's', 2, 'measured');
   };
 
   impl.motor_drive = function (F) {
     if (!F.g.on) return;
     var k = clamp(norm(F, F.p.source) * F.p.max, 0, 1);
     F.O.spin = Math.max(F.O.spin, k);
-    F.O.read('Motor power', k * 100, '%', 0);
+    F.O.read('Motor power', k * 100, '%', 0, srcKind(F.p.source, 'calculated'));
   };
 
   impl.map = function (F) {
@@ -1603,7 +1608,7 @@
       case 'tone': if (k > 0.01) O.sing(150 + 900 * k, 0.4); break;
       default: O.bar(k, c);
     }
-    O.read(p.label || p.source, v, p.unit, 1);
+    O.read(p.label || p.source, v, p.unit, 1, srcKind(p.source, 'measured'));
     O.plot(p.label || p.source, v);
   };
 

@@ -328,13 +328,15 @@
     $('kpress').classList.toggle('down', !!I.down[3]);
     $('kval').textContent = I.knob;
 
-    var key = O.reads.map(function (r) { return r.label; }).join('|');
+    var key = O.reads.map(function (r) { return r.label + '/' + r.kind; }).join('|');
     if (key !== readKey) {
       readKey = key; readNodes = [];
       var box = $('reads'); box.textContent = '';
       O.reads.forEach(function (r) {
         var d = el('div', 'read'), v = el('b'), u = el('small');
-        d.appendChild(el('span', null, r.label)); d.appendChild(v); d.appendChild(u);
+        d.appendChild(el('span', null, r.label));
+        d.appendChild(el('small', 'kind kind-' + r.kind, r.kind));
+        d.appendChild(v); d.appendChild(u);
         box.appendChild(d); readNodes.push([v, u]);
       });
     }

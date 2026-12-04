@@ -1081,6 +1081,38 @@ def test_gates():
     assert f[10]["sum"] == 0 and f[-1]["sum"] > 0
 
 
+KINDS = ("measured", "calculated", "simulated", "set")
+
+
+def kinds_seen(plan: dict, secs: float = 20) -> dict:
+    """Every readout of a run, label -> the set of kinds it carried."""
+    seen: dict = {}
+    for f in run(plan, secs)["frames"]:
+        for r in f["reads"]:
+            seen.setdefault(r["label"], set()).add(r.get("kind"))
+    return seen
+
+
+def test_every_readout_says_where_its_number_comes_from():
+    for e in catalog.EFFECTS:
+        for label, ks in kinds_seen(one(e["id"])).items():
+            assert ks <= set(KINDS), (e["id"], label, ks)
+    for p in presets.PRESETS:
+        for label, ks in kinds_seen(server.normalize_plan(p), 12).items():
+            assert ks <= set(KINDS), (p["id"], label, ks)
+
+
+def test_readout_kinds_spot_checks():
+    expect = {"pendulum": {"Period T": "measured", "g = 4π²L/T²": "calculated"},
+              "titration": {"pH": "simulated"},
+              "induction": {"Induced current (simulated)": "simulated"},
+              "lens": {"Object distance u": "measured", "Focal length f": "set"}}
+    for effect, labels in expect.items():
+        seen = kinds_seen(one(effect, length_cm=100) if effect == "pendulum" else one(effect))
+        for label, kind in labels.items():
+            assert seen.get(label) == {kind}, (effect, label, kind, seen.get(label))
+
+
 def test_presets_are_valid_and_run():
     for p in presets.PRESETS:
         plan = server.normalize_plan(p)

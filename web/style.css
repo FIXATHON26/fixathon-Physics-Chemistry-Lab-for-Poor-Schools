@@ -123,6 +123,13 @@ select { background: #10141a; border: 1px solid var(--line); border-radius: 8px;
 .read span { display: block; font-size: 12px; color: var(--dim); }
 .read b { font-size: 20px; font-variant-numeric: tabular-nums; }
 .read small { color: var(--dim); font-size: 12px; margin-left: 4px; }
+/* where the number comes from: measured, calculated, simulated, set */
+.read small.kind { display: inline-block; margin: 1px 0 3px; padding: 0 6px; border: 1px solid; border-radius: 6px;
+  font-size: 11px; line-height: 16px; letter-spacing: .03em; }
+.kind-measured { color: #6ee7a0; border-color: #6ee7a0; border-style: solid; background: #0f2a1a; }
+.kind-calculated { color: #8ab8ff; border-color: #5b8de0; border-style: solid; background: #101f3a; }
+.kind-simulated { color: #ffc24d; border-color: #ffc24d; border-style: dashed; background: #2e2208; }
+.kind-set { color: #c3c9d2; border-color: #7b8494; border-style: solid; background: #1c2027; }
 #chart { width: 100%; height: 170px; background: #10141a; border: 1px solid var(--line); border-radius: 10px; display: block; }
 .legend { display: flex; gap: 14px; flex-wrap: wrap; font-size: 12px; color: var(--dim); margin: 6px 0 12px; min-height: 18px; }
 .legend i { display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: 5px; }
