@@ -1,21 +1,26 @@
 # Lab Base firmware: flashed ONCE onto every board. After that the website drives
 # the board over USB (Web Serial); experiments never need a re-flash.
 #
+# The board is the thing in the student's hands: a small beaker to shake and pour,
+# a magnet, a pendulum bob. What it feeds back: the light grid, the motor's buzz,
+# the speaker, and the small screen (what you are holding, and the main reading).
+# The whole experiment is drawn on the web page.
+#
 # Big Kit parts used (all 12 ports):
-#   knob [1,2]  microphone [3,4]  distance 5  motion 6  light grid 7
-#   motor 9     button 10         button 11   speaker [13,14]
-# Left in the box: the screen and the temperature sensor (no ports left), the
+#   knob [1,2]  screen [3,4]  distance 5  motion 6  light grid 7
+#   motor 9     button 10     button 11   speaker [13,14]
+# Left in the box: the microphone and the temperature sensor (no ports left), the
 # third button (the knob's push is "button 3"), 3 motors, 2 light grids.
 #
-# Two boards can be magnets with no laptop at all: hold the knob down 2 s to
-# step through  off -> pole A (red) -> pole B (blue) -> off.  A pole hums one
-# quiet fixed tone and listens for the other pole's tone; the louder it hears
-# it (the nearer the other board), the harder it buzzes and the brighter it glows.
+# Two boards can be magnets with no laptop at all: hold the knob down 2 s to step
+# through  off -> north pole (red) -> south pole (blue) -> off.  Point the distance
+# sensors of two such boards at each other: the nearer they are, the harder each
+# buzzes and the brighter it glows (inverse-square law).
 name: labbase
 board: 14port
 modules:
   - {id: rotary_encoder,  instance: knob, ports: [1, 2]}
-  - {id: microphone,      instance: mic,  ports: [3, 4]}
+  - {id: st7735_tft,      instance: scr,  ports: [3, 4]}
   - {id: distance_sensor, instance: dist, port: 5}
   - {id: icm40608,        instance: imu,  port: 6}
   - {id: neopixel,        instance: led,  port: 7}
@@ -29,35 +34,10 @@ code:
     // tap shorter than one telemetry period is not lost. [button 1, button 2, knob]
     static uint16_t lab_presses[3] = {0, 0, 0};
 
-    // Pole tones. Both are whole multiples of 16000 / 512 = 31.25 Hz, so each
-    // falls exactly on one bin of the 512-sample detector and not on the other's.
-    static const float LAB_HZ_A = 3000.0f, LAB_HZ_B = 3750.0f;
-    static const float LAB_POLE_VOLUME = 0.08f;       // quiet on purpose
-    static uint8_t lab_mode = 0;                      // 0 off, 1 pole A, 2 pole B
+    static uint8_t lab_mode = 0;                      // 0 off, 1 north pole, 2 south pole
     static unsigned long lab_host_at = 0;             // last output frame from the website
     static bool lab_host_seen = false;
-    static float lab_level_a = 0, lab_level_b = 0;    // how loud each pole tone is, sample units
-    static int lab_rms = 0;
-    static int16_t lab_samples[512];
 
-    // Amplitude of one frequency in a block of samples (Goertzel filter):
-    // it hears the pole tone and ignores talking and room noise.
-    static float lab_tone_level(const int16_t *x, int n, float hz) {
-      float c = 2.0f * cosf(2.0f * PI * hz / 16000.0f), s0, s1 = 0, s2 = 0;
-      for (int i = 0; i < n; i++) { s0 = x[i] + c * s1 - s2; s2 = s1; s1 = s0; }
-      float p = s1 * s1 + s2 * s2 - c * s1 * s2;
-      return sqrtf(p > 0 ? p : 0) * 2.0f / n;
-    }
-    static void lab_set_mode(uint8_t m) {
-      lab_mode = m;
-      if (m == 0) {
-        spk.stop();
-        spk.setVolume(0.4f);
-      } else {
-        spk.setVolume(LAB_POLE_VOLUME);
-        spk.playTone(m == 1 ? LAB_HZ_A : LAB_HZ_B, 0);   // 0 ms = until stopped
-      }
-    }
     static int lab_nib(char c) {
       if (c >= '0' && c <= '9') return c - '0';
       if (c >= 'a' && c <= 'f') return c - 'a' + 10;
@@ -67,26 +47,47 @@ code:
     static int lab_byte(const String &s, int at) {
       return lab_nib(s[at]) * 16 + lab_nib(s[at + 1]);
     }
+    static uint16_t lab_565(int r, int g, int b) {
+      return ((r & 0xF8) << 8) | ((g & 0xFC) << 3) | (b >> 3);
+    }
     static void lab_button_light(ButtonModule &b, int r, int g, int bl) {
       if (r == 0 && g == 0 && bl == 0) b.off(); else b.setColor(r, g, bl);
+    }
+
+    // The small screen, 160 x 80: on the left a vessel filled to `level` (0..99)
+    // with a colour; on the right a title, one big line and a note.
+    static void lab_screen(int r, int g, int b, int level, const String &l1, const String &l2, const String &l3) {
+      scr.clear();
+      scr.drawRoundRect(4, 5, 26, 70, 3, ST7735_TFT::COLOR_WHITE);
+      int fill = constrain(level, 0, 99) * 66 / 99;
+      if (fill > 0) scr.fillRect(6, 73 - fill, 22, fill, lab_565(r, g, b));
+      scr.displayText(l1.substring(0, 20), 36, 6, 1, ST7735_TFT::COLOR_WHITE);
+      if (l2.length() <= 6) scr.displayText(l2, 36, 26, 3, ST7735_TFT::COLOR_YELLOW);
+      else scr.displayText(l2.substring(0, 10), 36, 30, 2, ST7735_TFT::COLOR_YELLOW);
+      scr.displayText(l3.substring(0, 20), 36, 64, 1, ST7735_TFT::COLOR_CYAN);
+      scr.display();
     }
   setup: |
     led.clear();
     led.show();
+    lab_screen(0, 0, 0, 0, "Hands-on Lab", "Ready", "Pick an experiment");
   loop: |
     if (b1.wasPressed()) lab_presses[0]++;
     if (b2.wasPressed()) lab_presses[1]++;
     if (knob.wasPressed()) lab_presses[2]++;
 
-    // Knob held 2 s: next pole mode. Works with no laptop attached.
+    // Knob held 2 s: next magnet mode. Works with no laptop attached.
     static bool lab_held = false, lab_fired = false;
     static unsigned long lab_held_at = 0;
     if (knob.isPressed()) {
       if (!lab_held) { lab_held = true; lab_fired = false; lab_held_at = millis(); }
       if (!lab_fired && millis() - lab_held_at > 2000) {
         lab_fired = true;
-        lab_set_mode((lab_mode + 1) % 3);
-        if (lab_mode == 0) { mot.stop(); led.clear(); led.show(); }
+        lab_mode = (lab_mode + 1) % 3;
+        if (lab_mode == 0) {
+          mot.stop(); led.clear(); led.show();
+          lab_screen(0, 0, 0, 0, "Hands-on Lab", "Ready", "Pick an experiment");
+        }
       }
     } else {
       lab_held = false;
@@ -95,50 +96,47 @@ code:
     static unsigned long lab_last = 0;
     if (millis() - lab_last >= 50) {
       lab_last = millis();
-
-      int n = mic.getSamples(lab_samples, 512);
-      if (n >= 256) {
-        lab_level_a = 0.6f * lab_level_a + 0.4f * lab_tone_level(lab_samples, n, LAB_HZ_A);
-        lab_level_b = 0.6f * lab_level_b + 0.4f * lab_tone_level(lab_samples, n, LAB_HZ_B);
-      }
-      lab_rms = mic.getSoundLevel();
+      int mm = (int)dist.getMinDistance();
 
       // A pole with no website driving it runs the magnet by itself.
       bool hosted = lab_host_seen && millis() - lab_host_at < 1500;
       if (lab_mode != 0 && !hosted) {
-        float other = lab_mode == 1 ? lab_level_b : lab_level_a;
-        static float lab_floor = 1e9f, lab_peak = 400.0f;
-        if (other < lab_floor) lab_floor = other; else lab_floor += (other - lab_floor) * 0.002f;
-        if (other > lab_peak) lab_peak = other;
-        float k = constrain((other - lab_floor) / (lab_peak - lab_floor + 1.0f), 0.0f, 1.0f);
-        float f = k * k;                              // loudness goes as 1/r, force as 1/r²
+        float f = 0;                                  // force, 0..1: inverse square of the gap
+        if (mm > 0 && mm < 600) { f = 60.0f / mm; f = constrain(f * f, 0.0f, 1.0f); }
         // The motor carries an off-centre weight: the faster it spins, the harder the buzz.
         mot.setSpeed(f > 0.04f ? (int)(90 + 165 * f) : 0);
         int v = (int)(20 + 235 * f);
         if (lab_mode == 1) led.setAll(v, 0, 0); else led.setAll(0, 0, v);
         led.show();
+        static unsigned long lab_drawn = 0;
+        if (millis() - lab_drawn > 250) {
+          lab_drawn = millis();
+          lab_screen(lab_mode == 1 ? 255 : 0, 0, lab_mode == 1 ? 0 : 255, (int)(f * 99),
+                     lab_mode == 1 ? "Magnet: north pole" : "Magnet: south pole",
+                     String((int)(f * 100)) + "%", "push, nearer = harder");
+        }
       }
 
       // Telemetry, 20 Hz, one line: key "s", value =
       // [dist_mm, ax, ay, az (g), gx, gy, gz (deg/s), knob, down_mask,
-      //  presses1, presses2, pressesKnob, mic_rms, level_A, level_B, pole_mode]
+      //  presses1, presses2, pressesKnob, magnet_mode]
       int mask = (b1.isPressed() ? 1 : 0) | (b2.isPressed() ? 2 : 0) | (knob.isPressed() ? 4 : 0);
       Serial.printf(
         "{\"type\":\"event\",\"payload\":{\"event_type\":\"sensor\",\"key\":\"s\",\"value\":"
-        "[%d,%.3f,%.3f,%.3f,%.1f,%.1f,%.1f,%ld,%d,%u,%u,%u,%d,%.0f,%.0f,%d]}}\n",
-        (int)dist.getMinDistance(),
+        "[%d,%.3f,%.3f,%.3f,%.1f,%.1f,%.1f,%ld,%d,%u,%u,%u,%d]}}\n",
+        mm,
         imu.readAccelX(), imu.readAccelY(), imu.readAccelZ(),
         imu.readGyroX(), imu.readGyroY(), imu.readGyroZ(),
         (long)knob.getPosition(), mask,
-        lab_presses[0], lab_presses[1], lab_presses[2],
-        lab_rms, lab_level_a, lab_level_b, (int)lab_mode);
+        lab_presses[0], lab_presses[1], lab_presses[2], (int)lab_mode);
     }
 
     // One action carries a whole output frame: tokens separated by ';'.
     //   p<54 hex>    the 9 pixels, RRGGBB each    t<hz>,<ms>  tone (hz < 20 = stop)
     //   m<speed>     motor, -255..255             r<RRGGBB>   knob ring colour
     //   b<n><RRGGBB> light of button n (1-2)      v<0..1>     speaker volume
-    //   k<mode>      pole mode: 0 off, 1 A, 2 B
+    //   d<RRGGBB><LL>|<title>|<big line>|<note>   the small screen: vessel colour,
+    //                vessel level 00..99, three lines of plain text (no ; or |)
     if (atech_action == "fx") {
       lab_host_at = millis();
       lab_host_seen = true;
@@ -154,12 +152,10 @@ code:
             led.setPixel(k, lab_byte(a, k * 6), lab_byte(a, k * 6 + 2), lab_byte(a, k * 6 + 4));
           led.show();
         } else if (c == 't') {
-          if (lab_mode == 0) {                        // a pole's speaker is busy humming
-            int comma = a.indexOf(',');
-            float hz = (comma < 0 ? a : a.substring(0, comma)).toFloat();
-            int ms = comma < 0 ? 200 : a.substring(comma + 1).toInt();
-            if (hz < 20) spk.stop(); else spk.playTone(hz, ms);
-          }
+          int comma = a.indexOf(',');
+          float hz = (comma < 0 ? a : a.substring(0, comma)).toFloat();
+          int ms = comma < 0 ? 200 : a.substring(comma + 1).toInt();
+          if (hz < 20) spk.stop(); else spk.playTone(hz, ms);
         } else if (c == 'm') {
           mot.setSpeed(constrain(a.toInt(), -255, 255));
         } else if (c == 'r' && a.length() >= 6) {
@@ -169,10 +165,12 @@ code:
           if (a[0] == '1') lab_button_light(b1, r, g, bl);
           else if (a[0] == '2') lab_button_light(b2, r, g, bl);
         } else if (c == 'v') {
-          if (lab_mode == 0) spk.setVolume(constrain(a.toFloat(), 0.0f, 1.0f));
-        } else if (c == 'k') {
-          int m = constrain(a.toInt(), 0, 2);
-          if (m != lab_mode) lab_set_mode(m);
+          spk.setVolume(constrain(a.toFloat(), 0.0f, 1.0f));
+        } else if (c == 'd' && a.length() >= 9) {
+          int p1 = a.indexOf('|', 8), p2 = p1 < 0 ? -1 : a.indexOf('|', p1 + 1), p3 = p2 < 0 ? -1 : a.indexOf('|', p2 + 1);
+          if (p1 >= 0 && p2 >= 0 && p3 >= 0)
+            lab_screen(lab_byte(a, 0), lab_byte(a, 2), lab_byte(a, 4), a.substring(6, 8).toInt(),
+                       a.substring(p1 + 1, p2), a.substring(p2 + 1, p3), a.substring(p3 + 1));
         }
         i = j + 1;
       }

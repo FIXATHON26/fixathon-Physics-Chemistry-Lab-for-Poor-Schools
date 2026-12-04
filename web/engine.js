@@ -86,8 +86,8 @@
     this.plots = {};
     this.ring = null;
     this.btn = [null, null, null];   // lights of button 1, 2 and 3 (3 = the knob's ring)
-    this.beacon = false;             // true: this board should hum the pole tone
-    this.beaker = null;
+    this.scene = null;               // {kind, ...}: what web/scenes.js draws; the first effect to ask wins
+    this.lcd = null;                 // {title, big, note, color, level}: the board's small screen
     this.msg = null;
     this.errors = [];
   }
@@ -116,10 +116,21 @@
     this.reads.push({ label: label, value: value, unit: unit || '', digits: digits == null ? 1 : digits });
   };
   Out.prototype.plot = function (name, value) { if (isFinite(value)) this.plots[name] = value; };
+  // The whole experiment as the page draws it. One picture at a time: the first effect wins.
+  Out.prototype.show = function (kind, state) {
+    if (this.scene) return;
+    state = state || {}; state.kind = kind; this.scene = state;
+  };
+  // The board's small screen: a vessel (colour, level 0..1) and three short lines.
+  Out.prototype.screen = function (title, big, note, color, level) {
+    if (this.lcd) return;
+    this.lcd = { title: title || '', big: big == null ? '' : String(big), note: note || '', color: color || [0, 0, 0],
+                 level: clamp(level == null ? 0 : level, 0, 1) };
+  };
 
   // -------------------------------------------------------------- helpers
   var RANGES = {
-    knob: [0, 20], distance: [30, 500], beacon: [0, 100], tilt: [0, 90], mic: [0, 100],
+    knob: [0, 20], distance: [30, 500], tilt: [0, 90], mic: [0, 100],
     shake: [0, 1], spin: [0, 360], time: [0, 10]
   };
   function sourceValue(F, name) {
@@ -128,7 +139,6 @@
       case 'knob': return I.knob;
       case 'distance': return I.dist == null ? 4000 : I.dist;
       case 'tilt': return I.tilt;
-      case 'beacon': F.O.beacon = true; return I.beacon * 100;
       case 'mic': return I.mic * 100;
       case 'shake': return I.adev;
       case 'spin': return I.gyro;
@@ -244,22 +254,77 @@
     if (pair) O.read('Element', p.element);
   };
 
+  // The board is a small beaker. A button fills it with that button's reagent; shaking
+  // dissolves crystals; tilting pours it into the big beaker drawn on the page, where
+  // the plan's reactions happen. Shaking hard with nothing in hand washes the big beaker out.
+  var POUR_FROM = 30, POUR_FULL = 80;                 // degrees of tilt: first drop, full stream
+  var POUR_SECS = 2.5;                                // a full small beaker at full stream
+  var IS_IN = 0.25;                                   // share of a small beaker that counts as "added"
   impl.reagents = function (F) {
     var lab = F.lab, st = F.st, O = F.O, I = F.I, p = F.p;
     var rs = F.plan.reagents || [], rx = F.plan.reactions || [], base = hex(p.base_color);
-    if (!st.init) { st.init = true; st.col = base; st.match = -1; st.fx = null; }
-    if (lab.resetReq || (p.reset_by === 'shake' && lab.added.length && I.adev > 0.8)) {
-      lab.added = []; lab.resetReq = false; st.match = -1; st.fx = null;
-      F.say('Beaker emptied', 2);
+    if (!st.init) { st.init = true; st.col = base; st.match = -1; st.fx = null; st.idle = 0; st.wash = 0; }
+    function reset() {
+      lab.added = []; lab.poured = {}; lab.hand = null; lab.resetReq = false;
+      st.match = -1; st.fx = null; st.wash = 0;
     }
+    if (lab.resetReq) { reset(); F.say('Big beaker washed out', 2); }
+    // A shake swings through rest twice a cycle, so hold the level for a moment.
+    st.shk = Math.max(clamp((I.adev - 0.15) / 0.6, 0, 1), (st.shk || 0) * Math.exp(-F.dt * 5));
+    var hand = lab.hand, shaking = st.shk;
+
+    // 1. a button picks a reagent up (a flame is applied at once)
     rs.forEach(function (r) {
       if (!I.press[r.button]) return;
-      if (lab.added.indexOf(r.button) < 0) {
-        lab.added.push(r.button);
-        F.say('Added: ' + r.name, 2.5);
-        O.beep(660, 60);
+      if (r.form === 'flame') {
+        if (lab.added.indexOf(r.button) < 0) lab.added.push(r.button);
+        F.say(r.name + '!', 2); O.beep(990, 60);
+        return;
       }
+      hand = lab.hand = { button: r.button, name: r.name, color: hex(r.color), form: r.form || 'liquid',
+                          level: 1, mixed: r.form === 'powder' ? 0 : 1 };
+      F.say(r.form === 'powder' ? r.name + ': shake to dissolve' : r.name + ': tilt to pour', 3);
+      O.beep(660, 60);
     });
+
+    // 2. shaking dissolves crystals
+    var ready = hand && (hand.form !== 'powder' || hand.mixed >= 1);
+    if (hand && hand.form === 'powder' && hand.mixed < 1 && shaking > 0.1) {
+      hand.mixed = Math.min(1, hand.mixed + F.dt * (0.4 + shaking));
+      if (Math.random() < 0.5) O.clicks++;
+      if (hand.mixed >= 1) { F.say(hand.name + ' dissolved: tilt to pour', 3); O.beep(880, 80); }
+    }
+
+    // 3. tilting pours
+    var rate = 0;
+    if (hand && hand.level > 0 && ready) {
+      // the tilt is only meaningful while the board is not being shaken
+      rate = shaking > 0.05 ? 0 : clamp((I.tilt - POUR_FROM) / (POUR_FULL - POUR_FROM), 0, 1);
+      if (rate > 0) {
+        var out = Math.min(hand.level, rate * F.dt / POUR_SECS);
+        hand.level -= out;
+        lab.poured[hand.button] = (lab.poured[hand.button] || 0) + out;
+        if (lab.poured[hand.button] >= IS_IN && lab.added.indexOf(hand.button) < 0) {
+          lab.added.push(hand.button);
+          F.say('Added: ' + hand.name, 2.5);
+        }
+        O.hiss(0.12 + 0.2 * rate);
+        if (hand.level <= 0.001) { hand.level = 0; O.beep(520, 60); }
+      }
+    } else if (hand && hand.level > 0 && !ready && shaking < 0.05 && I.tilt > POUR_FROM) {
+      F.say('Crystals do not pour: shake to dissolve first', 1.5);
+    }
+    if (hand && hand.level <= 0) { st.idle += F.dt; if (st.idle > 1.5) { lab.hand = hand = null; st.idle = 0; } } else st.idle = 0;
+
+    // 4. hard shaking with an empty hand washes the big beaker out
+    var total = 0;
+    Object.keys(lab.poured).forEach(function (k) { total += lab.poured[k]; });
+    if (p.reset_by === 'shake' && !hand && (total > 0 || lab.added.length) && shaking > 0.6) {
+      st.wash += F.dt;
+      if (st.wash > 0.4) { reset(); total = 0; F.say('Big beaker washed out', 2); O.beep(330, 120); }
+    } else st.wash = Math.max(0, st.wash - F.dt);
+
+    // 5. what the big beaker holds, and which reaction that is
     var best = -1, size = 0;
     rx.forEach(function (q, i) {
       if (q.needs.length > 0 && q.needs.length >= size &&
@@ -267,13 +332,13 @@
     });
     var target = base;
     if (best >= 0) target = hex(rx[best].color);
-    else if (lab.added.length) {
+    else if (total > 0) {
       var sum = [0, 0, 0], n = 0;
       rs.forEach(function (r) {
-        if (lab.added.indexOf(r.button) < 0) return;
-        var c = hex(r.color); sum[0] += c[0]; sum[1] += c[1]; sum[2] += c[2]; n++;
+        var q = lab.poured[r.button] || 0, c = hex(r.color);
+        sum[0] += c[0] * q; sum[1] += c[1] * q; sum[2] += c[2] * q; n += q;
       });
-      if (n) target = mix(base, scale(sum, 1 / n), 0.75);
+      if (n) target = mix(base, scale(sum, 1 / n), clamp(n * 1.5, 0, 0.85));
     }
     if (best !== st.match) {
       st.match = best;
@@ -282,13 +347,38 @@
       if (best >= 0 && rx[best].fx === 'flash') O.beep(1200, 80);
     }
     st.col = mix(st.col, target, 1 - Math.exp(-F.dt * 3 / Math.max(0.05, p.mix_time_s)));
-    renderFx(F, st.fx ? st.fx.type : 'none', st.fx ? F.t - st.fx.t0 : 0, st.col);
-    O.beaker = st.col;
+    var fxType = st.fx ? st.fx.type : 'none', fxAge = st.fx ? F.t - st.fx.t0 : 0;
+
+    // 6. feedback on the board: the lights are the small beaker while it holds something,
+    // and the big beaker's reaction otherwise
+    if (hand && hand.level > 0) {
+      var hc = hand.form === 'powder' ? mix([120, 150, 170], hand.color, 0.15 + 0.85 * hand.mixed) : hand.color;
+      O.bar(hand.level, hc, 0.9);
+      if (hand.form === 'powder' && hand.mixed < 1) sparkle(F, 2 + 10 * shaking, WHITE);
+      if (shaking > 0.1) O.buzz(0.15 + 0.25 * shaking);
+      if (rate > 0) O.buzz(0.12);
+      O.screen(hand.name, rate > 0 ? 'POUR' : !ready ? 'SHAKE' : Math.round(hand.level * 100) + '%',
+               rate > 0 ? 'pouring into beaker' : !ready ? 'dissolve the crystals' : 'tilt to pour', hc, hand.level);
+    } else {
+      renderFx(F, fxType, fxAge, st.col);
+      O.screen('Big beaker', lab.added.length ? lab.added.length + ' in' : 'EMPTY',
+               best >= 0 && rx[best].note ? rx[best].note : 'press a button to pick', st.col, clamp(0.15 + total * 0.25, 0, 0.95));
+    }
     rs.forEach(function (r) {
-      O.btn[r.button - 1] = scale(hex(r.color), lab.added.indexOf(r.button) >= 0 ? 1 : 0.3);
+      O.btn[r.button - 1] = scale(hex(r.color), hand && hand.button === r.button ? 1 : 0.3);
     });
     var names = rs.filter(function (r) { return lab.added.indexOf(r.button) >= 0; }).map(function (r) { return r.name; });
-    O.read('In the beaker', names.length ? names.join(' + ') : '(empty)');
+    O.read('In your hand', hand ? hand.name : '(nothing)');
+    O.read('In the big beaker', names.length ? names.join(' + ') : '(empty)');
+    O.show('pour', {
+      shelf: rs.map(function (r) { return { button: r.button, name: r.name, color: hex(r.color), form: r.form || 'liquid' }; }),
+      hand: hand ? { button: hand.button, name: hand.name, color: hand.color, form: hand.form, level: hand.level, mixed: hand.mixed } : null,
+      tilt: I.tilt, pouring: rate, shaking: shaking,
+      beaker: { color: st.col, level: clamp(0.15 + total * 0.25, 0, 0.95), fx: fxType, age: fxAge },
+      note: best >= 0 ? rx[best].note : '',
+      hint: !hand ? 'Press a button to pick a reagent up' : !ready ? 'Shake the board to dissolve the crystals'
+          : hand.level > 0 ? 'Tilt the board to pour into the big beaker' : ''
+    });
   };
 
   impl.ph_indicator = function (F) {
@@ -488,13 +578,8 @@
 
   var FORCE_LABEL = { magnet_repel: 'Magnetic repulsion', magnet_attract: 'Magnetic attraction', gravity: 'Gravity', electric: 'Electric force', generic: 'Force' };
   impl.force_field = function (F) {
-    var p = F.p, I = F.I, O = F.O, f = 0, bySound = p.proximity === 'sound';
-    if (bySound) {
-      // Loudness of the other board's tone falls as 1/r, so "nearness" k is 1/r in disguise.
-      O.beacon = true;
-      var k = I.beacon;
-      f = p.law === 'inverse_square' ? k * k : k;
-    } else if (I.dist != null) {
+    var p = F.p, I = F.I, O = F.O, f = 0;
+    if (I.dist != null) {
       var d = clamp(I.dist, p.near_mm, p.far_mm);
       if (p.law === 'linear') f = 1 - (d - p.near_mm) / ((p.far_mm - p.near_mm) || 1);
       else if (p.law === 'inverse') f = p.near_mm / d;
@@ -505,8 +590,7 @@
     O.fill(hex(p.color), 0.06 + 0.94 * f);
     if (p.vibrate) O.buzz(f);
     if (p.sound && f > 0.02) O.sing(150 + 650 * f, 0.15 + 0.35 * f);
-    if (bySound) O.read('Other board heard at', I.beacon * 100, '%', 0);
-    else O.read('Distance', I.dist == null ? 'out of range' : I.dist / 10, I.dist == null ? '' : 'cm', 1);
+    O.read('Distance', I.dist == null ? 'out of range' : I.dist / 10, I.dist == null ? '' : 'cm', 1);
     O.read(FORCE_LABEL[p.kind] || 'Force', f * 100, '%', 0);
     O.plot('Force %', f * 100);
   };
@@ -905,6 +989,302 @@
     O.read('Thunder delay = distance / speed of sound', delay, 's', 1);
   };
 
+  impl.lever = function (F) {
+    var p = F.p, st = F.st, I = F.I, O = F.O;
+    if (!st.n || I.press[3]) st.n = [0, 0];
+    if (I.press[1]) { st.n[0]++; O.clicks++; }
+    if (I.press[2]) { st.n[1]++; O.clicks++; }
+    var l1 = p.left_arm_cm, l2 = clamp(p.right_arm_cm + I.knob * p.cm_per_click, 5, 50);
+    var f1 = st.n[0] * p.weight_n, f2 = st.n[1] * p.weight_n, m1 = f1 * l1, m2 = f2 * l2;   // moments, N·cm
+    var bal = m1 > 0 && Math.abs(m1 - m2) <= 0.005 * Math.max(m1, m2);
+    var tip = bal || m1 === m2 ? 0 : m1 > m2 ? -1 : 1;                 // -1 = the left end goes down
+    if (bal && !st.bal) { O.beep(880, 150); F.say('Balanced: F₁L₁ = F₂L₂', 5); }
+    st.bal = bal;
+    // The beam: level along the middle row, or one end down and the other up, on its pivot.
+    var c = bal ? [0, 255, 60] : [255, 190, 0], k = m1 > 0 || m2 > 0 ? 1 : 0.25;
+    O.add(3 - 3 * tip, c, k); O.add(4, c, k); O.add(5 + 3 * tip, c, k);
+    O.add(7, WHITE, 0.2);
+    O.btn[0] = [255, 190, 0]; O.btn[1] = [255, 190, 0]; O.btn[2] = [120, 120, 120];
+    O.read('Left force F₁', f1, 'N', 2);
+    O.read('Left arm L₁', l1, 'cm', 1);
+    O.read('Left moment F₁L₁', m1, 'N·cm', 1);
+    O.read('Right force F₂', f2, 'N', 2);
+    O.read('Right arm L₂', l2, 'cm', 1);
+    O.read('Right moment F₂L₂', m2, 'N·cm', 1);
+    O.read('Beam', bal ? 'balanced' : tip < 0 ? 'tips left' : tip > 0 ? 'tips right' : 'empty');
+  };
+
+  var LIQUIDS = { water: ['water', 1000], salt_water: ['salt water', 1030], oil: ['oil', 900], alcohol: ['alcohol', 790] };   // kg/m³
+  impl.buoyancy = function (F) {
+    var p = F.p, st = F.st, I = F.I, O = F.O, liq = LIQUIDS[p.liquid] || LIQUIDS.water, i;
+    // How far the underside of the block is below the surface, cm.
+    var depth = p.depth_source === 'knob' ? I.knob : I.dist == null ? 0 : (p.surface_mm - I.dist) / 10;
+    var full = liq[1] * G * p.block_volume_cm3 / 1e6;                  // buoyant force when fully under, N
+    var frac = clamp(depth / p.block_height_cm, 0, 1);
+    var floats = full >= p.block_weight_n && frac >= p.block_weight_n / full;
+    if (floats) frac = p.block_weight_n / full;                        // carried by the liquid: it sinks no further
+    var fb = floats ? p.block_weight_n : full * frac, reading = Math.max(0, p.block_weight_n - fb);
+    if (floats && !st.floats) O.beep(660, 120);
+    st.floats = floats;
+    if (floats) O.msg = 'The block floats: buoyant force = weight';
+    for (i = 0; i < 9; i++) {
+      var a = clamp(frac * 9 - i, 0, 1);
+      O.add(BAR[i], [20, 90, 255], a);
+      O.add(BAR[i], [120, 90, 50], 0.3 * (1 - a));
+    }
+    O.read('Depth of the block', frac * p.block_height_cm, 'cm', 1);
+    O.read('Immersed volume V', frac * p.block_volume_cm3, 'cm³', 0);
+    O.read('Buoyant force F = ρgV', fb, 'N', 2);
+    O.read('Balance reading', reading, 'N', 2);
+    O.read('Block', floats ? 'floating' : frac >= 1 ? 'fully under' : frac > 0 ? 'partly under' : 'in air');
+    O.read('Density of ' + liq[0], liq[1], 'kg/m³', 0);
+    O.plot('Balance reading N', reading);
+  };
+
+  impl.induction = function (F) {
+    var p = F.p, st = F.st, I = F.I, O = F.O, v;
+    var turns = Math.max(0, p.turns + I.knob * p.turns_per_click);
+    if (p.motion === 'distance') {
+      // A reading that appears or jumps (a hand entering the beam) is not motion: sit out the smoothing.
+      if (I.dist == null || st.d == null || Math.abs(I.dist - st.d) > 300) st.wait = F.t + 0.5;
+      st.d = I.dist;
+      v = F.t < st.wait || Math.abs(I.dv) < 30 ? 0 : I.dv / 1000;      // m/s, + = approaching; under 3 cm/s is sensor noise
+    } else if (p.motion === 'spin') v = I.gyro < 3 ? 0 : I.gyro / 360; // turns a second
+    else {
+      st.v = lerp(st.v || 0, I.adev, 0.3);
+      v = st.v < 0.03 ? 0 : st.v;                                      // g
+    }
+    var cur = turns * v * p.sensitivity, k = clamp(Math.abs(cur) / 100, 0, 1);   // mA
+    var c = p.motion !== 'distance' ? [255, 200, 0] : cur >= 0 ? [255, 40, 40] : [40, 90, 255];
+    O.fill(c, cur === 0 ? 0 : 0.06 + 0.94 * k);
+    if (p.sound && k > 0.02) O.sing(200 + 600 * k, 0.15 + 0.3 * k);
+    O.read('Coil turns', turns, '', 0);
+    if (p.motion === 'distance') O.read('Approach speed', v * 100, 'cm/s', 0);
+    else if (p.motion === 'spin') O.read('Rotation', v, 'turns/s', 2);
+    else O.read('Shaking', v, 'g', 2);
+    O.read('Induced current (simulated)', cur, 'mA', 1);
+    if (p.motion === 'distance') O.read('Motion', cur > 0 ? 'approaching' : cur < 0 ? 'moving away → current reverses' : 'still → no current');
+    O.plot('Induced current mA', cur);
+  };
+
+  impl.lens = function (F) {
+    var p = F.p, st = F.st, I = F.I, O = F.O, f = p.focal_cm, u, i;
+    if (p.u_source === 'knob') u = Math.max(1, p.start_cm + I.knob);
+    else if (I.dist == null) { O.read('Object distance u', 'out of range'); return; }
+    else u = I.dist / 10;
+    // At 2f, to within what a hand can hold (3 % of f), the image is the same size; reaching or passing it beeps.
+    var side = Math.abs(u - 2 * f) < Math.max(0.05, 0.03 * f) ? 0 : u < 2 * f ? -1 : 1;
+    if (st.side != null && side !== st.side && (side === 0 || st.side !== 0) && !(F.t - st.beepT < 1)) {
+      O.beep(880, 120); st.beepT = F.t;
+    }
+    st.side = side;
+    O.read('Object distance u', u, 'cm', 1);
+    O.read('Focal length f', f, 'cm', 1);
+    if (Math.abs(u - f) < 0.05) {
+      O.msg = 'u = f: no image, the rays leave parallel';
+      O.read('Image', 'none (u = f)');
+      return;
+    }
+    var v = u * f / (u - f), m = Math.abs(v) / u, real = v > 0;        // 1/u + 1/v = 1/f; v < 0 = virtual
+    var n = clamp(m * 3, 0.5, 9), c = real ? [255, 150, 30] : [50, 110, 255];
+    for (i = 0; i < 9; i++) O.add(real ? BAR[8 - i] : BAR[i], c, clamp(n - i, 0, 1));   // inverted hangs from the top
+    O.read('Image distance v', v, real ? 'cm' : 'cm (virtual: on the candle\'s side)', 1);
+    O.read('Magnification', m, '×', 2);
+    O.read('Image', real ? 'real, inverted, ' + (side === 0 ? 'same size' : m > 1 ? 'enlarged' : 'reduced')
+      : 'virtual, upright, enlarged');
+  };
+
+  var MEDIA = {                                                        // name, refractive index, colour of the surface
+    water: ['water', 1.33, [40, 110, 255]], glass: ['glass', 1.5, [90, 200, 170]],
+    diamond: ['diamond', 2.42, [210, 210, 255]], mirror: ['mirror', 0, [150, 150, 150]]
+  };
+  impl.refraction = function (F) {
+    var p = F.p, st = F.st, I = F.I, O = F.O, med = MEDIA[p.medium] || MEDIA.water, n = med[1], i;
+    var mirror = p.medium === 'mirror', out = p.direction === 'out_of';
+    var a = clamp(p.angle_source === 'knob' ? I.knob * 5 : I.tilt, 0, 89), si = Math.sin(a * Math.PI / 180);
+    var so = mirror ? si : out ? si * n : si / n;                      // sine of the outgoing angle (Snell)
+    var tir = so > 1;
+    if (tir) so = si;                                                  // reflected at the same angle
+    var b = Math.asin(clamp(so, 0, 1)) * 180 / Math.PI;
+    if (tir && !st.tir) O.beep(990, 150);
+    st.tir = tir;
+    if (tir) O.msg = 'Total internal reflection';
+    var c = tir ? [255, 30, 0] : mirror ? [255, 220, 120] : [0, 220, 255];
+    for (i = 0; i < 3; i++) {                                          // each ray's offset from the normal goes as its sine
+      O.add(i, WHITE, clamp(1 - Math.abs(i - (1 - si)), 0, 1));
+      O.add(3 + i, med[2], 0.2);
+      O.add(6 + i, c, clamp(1 - Math.abs(i - (1 + so)), 0, 1));
+    }
+    if (!mirror) O.read('Refractive index of ' + med[0], n, '', 2);
+    O.read('Angle of incidence', a, '°', 1);
+    O.read(tir || mirror ? 'Angle of reflection' : 'Angle of refraction', b, '°', 1);
+    if (!mirror && out) O.read('Critical angle', Math.asin(1 / n) * 180 / Math.PI, '°', 1);
+    O.read('Ray', mirror ? 'reflected' : tir ? 'totally reflected' : a === 0 ? 'straight through'
+      : out ? med[0] + ' → air: bends away from the normal' : 'air → ' + med[0] + ': bends toward the normal');
+    O.plot('Incidence °', a);
+    O.plot(tir || mirror ? 'Reflection °' : 'Refraction °', b);
+  };
+
+  impl.projectile = function (F) {
+    var p = F.p, st = F.st, I = F.I, O = F.O, c = [255, 200, 60], i, s;
+    var deg = p.angle_source === 'fixed' ? p.angle_deg : clamp(I.tilt, 0, 90), th = deg * Math.PI / 180;
+    var v = Math.max(0, p.start_speed + I.knob * p.speed_per_click);
+    function dot(x, y, k) {                                            // x: columns from the left, y: rows up from the ground
+      for (i = 0; i < 9; i++) O.add(i, c, k * clamp(1 - Math.hypot((i % 3) - x, 2 - Math.floor(i / 3) - y), 0, 1));
+    }
+    if (I.press[p.fire_button]) {
+      var sn = Math.sin(th);
+      st.shot = { t0: F.t, deg: deg, v: v, T: 2 * v * sn / p.g, R: v * v * Math.sin(2 * th) / p.g, H: v * v * sn * sn / (2 * p.g),
+                  w: Math.sin(2 * th), h: sn * sn };                   // share of the longest range and of the greatest height
+      st.fly = true; st.last = null;
+      O.beep(520, 60);
+    }
+    s = st.shot;
+    if (st.fly) {
+      var k = s.T > 0 ? (F.t - s.t0) / Math.min(s.T, 4) : 1;           // a long flight is shown in 4 s
+      if (k >= 1) {
+        st.fly = false; st.last = s; O.clicks++;
+        F.say('Landed ' + s.R.toFixed(2) + ' m away after ' + s.T.toFixed(2) + ' s', 6);
+      } else {
+        dot(2 * s.w * k, 2 * s.h * 4 * k * (1 - k), 1);                // the grid is the longest range wide, the greatest height tall
+        O.read('In flight', k * s.T, 's', 2);
+        O.plot('Height m', s.H * 4 * k * (1 - k));
+      }
+    }
+    if (!st.fly) {                                                     // the aim: a dim line from the launcher
+      var q = Math.max(Math.cos(th), Math.sin(th));
+      dot(0, 0, 0.35); dot(Math.cos(th) / q, Math.sin(th) / q, 0.35); dot(2 * Math.cos(th) / q, 2 * Math.sin(th) / q, 0.35);
+      if (!s) O.msg = (p.angle_source === 'fixed' ? 'Press button ' : 'Tilt to aim, then press button ') + p.fire_button + ' to fire';
+    }
+    O.btn[p.fire_button - 1] = [255, 255, 255];
+    O.read('Launch angle θ', st.fly ? s.deg : deg, '°', 1);
+    O.read('Launch speed v', st.fly ? s.v : v, 'm/s', 1);
+    if (st.last) {
+      O.read('Range R', st.last.R, 'm (at ' + st.last.deg.toFixed(0) + '°, ' + st.last.v.toFixed(1) + ' m/s)', 2);
+      O.read('Greatest height H', st.last.H, 'm', 2);
+      O.read('Time of flight T', st.last.T, 's', 2);
+    }
+  };
+
+  impl.newton2 = function (F) {
+    var p = F.p, st = F.st, I = F.I, O = F.O, i, x = 0;
+    if (st.n == null) st.n = 0;
+    if (I.press[1]) { st.n++; O.clicks++; }
+    if (I.press[2] && st.n > 0) { st.n--; O.clicks++; }                // never lighter than the empty cart
+    var force = Math.max(0, p.start_force_n + I.knob * p.force_per_click), m = p.cart_kg + st.n * p.add_kg, a = force / m;
+    if (I.press[3]) {
+      if (a > 0) { st.run = { t0: F.t, f: force, m: m, a: a, T: Math.sqrt(2 * p.track_m / a) }; O.beep(660, 60); }
+      else F.say('No force: the cart stays where it is', 3);
+    }
+    if (st.run) {
+      var r = st.run, t = F.t - r.t0;
+      if (t >= r.T) {
+        st.last = r; st.run = null; st.end = F.t + 1.5;
+        O.beep(990, 100);
+        F.say('The cart covered ' + p.track_m + ' m in ' + r.T.toFixed(2) + ' s', 6);
+      } else {
+        x = 2 * (t / r.T) * (t / r.T);                                 // from rest: s = ½ a t²
+        O.plot('Cart speed m/s', r.a * t);
+      }
+    }
+    if (!st.run && F.t < st.end) x = 2;                                // it waits at the end of the track
+    for (i = 0; i < 3; i++) {
+      O.add(3 + i, [50, 50, 50], 0.4);
+      O.add(3 + i, [0, 220, 255], clamp(1 - Math.abs(i - x), 0, 1));
+    }
+    if (!st.run && !st.last) O.msg = 'Press the knob to let the cart go';
+    O.btn[0] = [255, 160, 0]; O.btn[1] = [90, 60, 0]; O.btn[2] = [0, 255, 60];
+    O.read('Force F', force, 'N', 2);
+    O.read('Mass m', m, 'kg', 2);
+    O.read('Acceleration a = F/m', a, 'm/s²', 2);
+    if (st.last) O.read('Time for the track', st.last.T, 's (F = ' + st.last.f.toFixed(1) + ' N, m = ' + st.last.m.toFixed(2) + ' kg)', 2);
+  };
+
+  impl.oscillation = function (F) {
+    var p = F.p, st = F.st, I = F.I, O = F.O, s = I.amag - 1, i;      // vertical acceleration without gravity, g
+    st.pw = lerp(st.pw || 0, s * s, 0.02);
+    var amp = Math.sqrt(st.pw), h = Math.max(0.03, amp * 0.3);
+    if (s < -h) st.low = true;
+    else if (s > h && st.low) {                                        // upward crossing; the gap ±h keeps noise out
+      st.low = false;
+      if (st.cross != null) {
+        var T = F.t - st.cross;
+        if (T > 0.15 && T < 5) {
+          if (!st.Ts) st.Ts = [];
+          st.Ts.push(T); if (st.Ts.length > 5) st.Ts.shift();
+          O.clicks++;
+        }
+      }
+      st.cross = F.t;
+    }
+    if (amp < 0.02 || (st.cross != null && F.t - st.cross > 5)) { st.Ts = null; st.cross = null; }
+    // The mass is lowest when the spring pulls up hardest.
+    var row = amp < 0.02 ? 1 : s > amp * 0.4 ? 2 : s < -amp * 0.4 ? 0 : 1;
+    for (i = 0; i < 3; i++) O.add(row * 3 + i, [0, 220, 255], amp < 0.02 ? 0.15 : 1);
+    if (st.Ts && st.Ts.length >= 2) {
+      var sum = 0; for (i = 0; i < st.Ts.length; i++) sum += st.Ts[i];
+      var Tm = sum / st.Ts.length;
+      O.read('Period T', Tm, 's', 2);
+      O.read('Frequency f', 1 / Tm, 'Hz', 2);
+      O.read('Spring constant k = 4π²m/T²', 4 * Math.PI * Math.PI * p.mass_kg / (Tm * Tm), 'N/m', 1);
+      O.plot('Period s', Tm);
+    } else O.read('Period T', 'waiting for a steady bounce…');
+    O.plot('Bounce acceleration g', s);
+  };
+
+  impl.electromagnet = function (F) {
+    var p = F.p, st = F.st, I = F.I, O = F.O;
+    if (st.turns == null) { st.turns = p.start_turns; st.core = false; st.n = 0; }
+    if (I.press[1]) { st.turns += 10; O.clicks++; }
+    if (I.press[2]) { st.turns = Math.max(0, st.turns - 10); O.clicks++; }
+    if (I.press[3]) { st.core = !st.core; F.say(st.core ? 'Iron core in' : 'Iron core out', 2.5); }
+    var amps = Math.max(0, I.knob * p.amps_per_click);
+    var s = st.turns * amps * (st.core ? p.core_factor : 1);          // ampere-turns, times the core
+    var n = clamp(Math.floor(s / 20 + 1e-9), 0, 9);                    // one paper clip for every 20
+    if (n > st.n) O.clicks++;
+    st.n = n;
+    O.bar(n / 9, [190, 200, 255]);
+    O.buzz(clamp(s / 180, 0, 1) * 0.8);
+    O.btn[0] = [255, 140, 0]; O.btn[1] = [90, 50, 0]; O.btn[2] = st.core ? [190, 200, 255] : [40, 40, 55];
+    O.read('Turns N', st.turns, '', 0);
+    O.read('Current I', amps, 'A', 2);
+    O.read('Iron core', st.core ? 'in' : 'out');
+    O.read('Strength', s, st.core ? '(N × I × ' + p.core_factor + ')' : '(N × I)', 1);
+    O.read('Paper clips picked up', n, '', 0);
+    O.plot('Strength', s);
+  };
+
+  var HEAT = {                                                         // name, c in J/(kg·K), highest temperature °C (boiling point if under 300)
+    water: ['Water', 4200, 100], oil: ['Oil', 2000, 300], sand: ['Sand', 800, 300],
+    alcohol: ['Alcohol', 2400, 78], iron: ['Iron', 450, 300], copper: ['Copper', 390, 300]
+  };
+  impl.specific_heat = function (F) {
+    var p = F.p, st = F.st, I = F.I, O = F.O, i, j;
+    var sub = [HEAT[p.substance_a] || HEAT.water, HEAT[p.substance_b] || HEAT.oil], names = [sub[0][0], sub[1][0]];
+    if (names[0] === names[1]) { names[0] += ' A'; names[1] += ' B'; }
+    if (!st.T || I.press[p.reset_button]) {
+      st.T = [Math.min(p.start_c, sub[0][2]), Math.min(p.start_c, sub[1][2])]; st.secs = 0; st.boil = [false, false];
+    }
+    if (F.g.on) st.secs += F.dt;
+    for (j = 0; j < 2; j++) {
+      var top = sub[j][2];
+      if (F.g.on) st.T[j] = Math.min(top, st.T[j] + p.power_w / (p.mass_g / 1000 * sub[j][1]) * F.dt);   // dT = P dt / (m c)
+      var boiling = F.g.on && top < 300 && st.T[j] >= top;
+      if (boiling && !st.boil[j]) { O.beep(880, 120); F.say(names[j] + ' boils: it stays at ' + top + ' °C', 5); }
+      st.boil[j] = boiling;
+      if (boiling && Math.random() < 5 * F.dt) O.clicks++;
+      var c = heatColor(st.T[j] / 100), k = boiling ? 0.6 + 0.4 * Math.random() : 1;
+      for (i = 0; i < 3; i++) O.add(i * 3 + j * 2, c, k);
+      O.read(names[j], st.T[j], boiling ? '°C (boiling)' : '°C', 1);
+      O.plot(names[j] + ' °C', st.T[j]);
+    }
+    if (F.g.on) O.add(7, [255, 80, 0], 0.5);                           // the heaters are on
+    O.btn[p.reset_button - 1] = [120, 120, 120];
+    O.read('Heating time', st.secs, 's', 1);
+    O.read('Heat given to each Q = Pt', p.power_w * st.secs, 'J', 0);
+    O.read('Heaters', F.g.on ? 'on' : 'off');
+  };
+
   impl.stopwatch = function (F) {
     var p = F.p, st = F.st, I = F.I, O = F.O;
     if (st.acc == null) st.acc = 0;
@@ -1007,8 +1387,8 @@
 
     eng.load = function (plan) {
       eng.plan = plan || { effects: [] };
-      eng.lab = { added: [], flame: null, resetReq: false };
-      eng.say = null; eng.prev = null; eng.t = null; eng.bk = null;
+      eng.lab = { added: [], poured: {}, hand: null, flame: null, resetReq: false };
+      eng.say = null; eng.prev = null; eng.t = null;
       eng.items = (eng.plan.effects || []).filter(function (e) { return impl[e.effect]; }).map(function (e) {
         var p = {}, spec = (defs[e.effect] || {}).params || {}, given = e.params || {};
         Object.keys(spec).forEach(function (k) { p[k] = coerce(spec[k], given[k]); });
@@ -1016,7 +1396,7 @@
       });
     };
 
-    // Ask the beaker to be emptied (the page's "reset" button).
+    // Ask for the big beaker to be washed out (the page's "Start again" button).
     eng.resetLab = function () { if (eng.lab) eng.lab.resetReq = true; };
 
     function inputs(raw, dt) {
@@ -1037,14 +1417,6 @@
       I.roll = Math.atan2(I.ay, I.az) * 180 / Math.PI;
       I.tilt = I.amag > 0.05 ? Math.acos(clamp(I.az / I.amag, -1, 1)) * 180 / Math.PI : 0;
       I.mic = clamp(+raw.mic || 0, 0, 1);
-      // Beacon: raw amplitude of the other board's tone. Its scale depends on the room,
-      // the volume and the boards, so range it between the quietest and loudest heard.
-      var lv = Math.max(0, +raw.beacon || 0), bk = eng.bk;
-      if (!bk) bk = eng.bk = { lo: lv, hi: Math.max(lv * 4, lv + 300), k: 0 };
-      if (lv < bk.lo) bk.lo = lv; else bk.lo += (lv - bk.lo) * 0.002;
-      if (lv > bk.hi) bk.hi = lv;
-      bk.k = lerp(bk.k, clamp((lv - bk.lo) / (bk.hi - bk.lo + 1), 0, 1), 0.3);
-      I.beacon = bk.k < 0.02 ? 0 : bk.k;
       I.knob = Math.round(+raw.knob || 0);
       I.down = [false]; I.press = [false];
       var counts = raw.presses || [0, 0, 0];
@@ -1097,6 +1469,18 @@
       O.spin = isFinite(O.spin) ? clamp(O.spin, -1, 1) : 0;
       if (!O.ring && O.btn[2]) O.ring = O.btn[2];            // button 3's light is the knob ring
       if (!O.msg && eng.say && now < eng.say.until) O.msg = eng.say.text;
+      if (!O.scene && eng.items.length) {                    // no effect drew a picture: name it after the first
+        var it0 = eng.items[0];
+        O.show(it0.id, { p: it0.p, st: it0.st, I: I, on: it0.on,
+                         items: eng.items.map(function (it) { return { id: it.id, p: it.p, st: it.st, on: it.on }; }) });
+      }
+      if (!O.lcd) {                                          // no effect drew the small screen: main reading
+        var r0 = O.reads[0], sum = [0, 0, 0], top = 0;
+        for (i = 0; i < 9; i++) { sum[0] += O.px[i][0]; sum[1] += O.px[i][1]; sum[2] += O.px[i][2]; top = Math.max(top, O.px[i][0], O.px[i][1], O.px[i][2]); }
+        var big = !r0 ? '' : typeof r0.value === 'number' ? (isFinite(r0.value) ? r0.value.toFixed(r0.digits) + ' ' + r0.unit : '-') : String(r0.value);
+        O.screen(r0 ? r0.label : (eng.plan.title || ''), big, O.msg || (O.reads[1] ? O.reads[1].label : ''),
+                 [sum[0] / 9, sum[1] / 9, sum[2] / 9], Math.max(O.vib, top / 255));
+      }
       O.inputs = I;
       return O;
     };

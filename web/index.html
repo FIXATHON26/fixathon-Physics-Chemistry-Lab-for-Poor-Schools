@@ -3,13 +3,13 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Voice Lab</title>
+<title>Hands-on Lab</title>
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
 <header>
-  <h1>Voice Lab</h1>
-  <p class="tag">Say a physics or chemistry experiment. Claude sets it up on one small board.</p>
+  <h1>Hands-on Lab</h1>
+  <p class="tag">Physics and chemistry experiments you do with your own hands, on one small board.</p>
   <div class="spacer"></div>
   <span id="boardState" class="pill">Simulator</span>
   <button id="connect" type="button">Connect board</button>
@@ -17,43 +17,57 @@
 </header>
 
 <main>
-  <!-- 1. Ask -->
-  <section id="ask" aria-label="Ask">
-    <button id="mic" type="button" aria-pressed="false">
-      <svg viewBox="0 0 24 24" width="44" height="44" aria-hidden="true"><path fill="currentColor" d="M12 15a3.5 3.5 0 0 0 3.5-3.5v-6a3.5 3.5 0 0 0-7 0v6A3.5 3.5 0 0 0 12 15Zm6-3.5a1 1 0 1 0-2 0 4 4 0 0 1-8 0 1 1 0 1 0-2 0 6 6 0 0 0 5 5.9V20H8.5a1 1 0 1 0 0 2h7a1 1 0 1 0 0-2H13v-2.6a6 6 0 0 0 5-5.9Z"/></svg>
-      <span id="micLabel">Press and say your experiment</span>
-    </button>
-    <p id="micHint" class="hint">For example: "Show a flame test." "Two magnets that push harder as they get closer." "Make the flame green."</p>
-    <textarea id="text" rows="3" placeholder="Or type it here…"></textarea>
-    <div class="row">
-      <select id="lang" aria-label="Speech language">
-        <option value="en-US">English</option>
-        <option value="zh-CN">中文</option>
-        <option value="es-ES">Español</option>
-        <option value="fr-FR">Français</option>
-        <option value="hi-IN">हिन्दी</option>
-        <option value="sw-KE">Kiswahili</option>
-        <option value="ar-EG">العربية</option>
-        <option value="pt-BR">Português</option>
-      </select>
-      <label class="check"><input id="speak" type="checkbox" checked> Read reply aloud</label>
-      <div class="spacer"></div>
-      <button id="go" type="button" class="primary">Plan it</button>
+  <!-- 1. Experiments: pick one and do it. Designing a new one is the teachers' corner below. -->
+  <section id="ask" aria-label="Experiments">
+    <h2 class="first">PICK AN EXPERIMENT, THEN DO IT WITH YOUR HANDS</h2>
+    <div class="tabs" role="group" aria-label="Subject">
+      <button id="tabPhysics" type="button" aria-pressed="true">Physics</button>
+      <button id="tabChemistry" type="button" aria-pressed="false">Chemistry</button>
     </div>
+    <div id="chips" class="library only-physics"></div>
     <p id="notice" class="notice" hidden></p>
-    <h2>BUILT-IN EXPERIMENTS</h2>
-    <div id="chips" class="chips"></div>
+
+    <details id="teacher">
+      <summary>For teachers: design a new experiment</summary>
+      <p id="micHint" class="hint">Say or type what you want the class to try, for example "Show a flame test" or "Two magnets that push harder as they get closer". Claude sets it up on the board.</p>
+      <button id="mic" type="button" aria-pressed="false">
+        <svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><path fill="currentColor" d="M12 15a3.5 3.5 0 0 0 3.5-3.5v-6a3.5 3.5 0 0 0-7 0v6A3.5 3.5 0 0 0 12 15Zm6-3.5a1 1 0 1 0-2 0 4 4 0 0 1-8 0 1 1 0 1 0-2 0 6 6 0 0 0 5 5.9V20H8.5a1 1 0 1 0 0 2h7a1 1 0 1 0 0-2H13v-2.6a6 6 0 0 0 5-5.9Z"/></svg>
+        <span id="micLabel">Press and say it</span>
+      </button>
+      <textarea id="text" rows="3" placeholder="Or type it here…"></textarea>
+      <div class="row wrap">
+        <select id="lang" aria-label="Speech language">
+          <option value="en-US">English</option>
+          <option value="zh-CN">中文</option>
+          <option value="es-ES">Español</option>
+          <option value="fr-FR">Français</option>
+          <option value="hi-IN">हिन्दी</option>
+          <option value="sw-KE">Kiswahili</option>
+          <option value="ar-EG">العربية</option>
+          <option value="pt-BR">Português</option>
+        </select>
+        <label class="check"><input id="speak" type="checkbox" checked> Read reply aloud</label>
+        <div class="spacer"></div>
+        <button id="go" type="button" class="primary">Set it up</button>
+      </div>
+    </details>
   </section>
 
-  <!-- 2. Bench -->
+  <!-- 2. Bench: the whole experiment, drawn; under it, what the board in your hand shows -->
   <section id="bench" aria-label="Bench">
-    <div id="banner" class="banner"></div>
+    <div class="row">
+      <div id="banner" class="banner"></div>
+      <button id="empty" type="button" class="small">Start again</button>
+    </div>
+    <canvas id="scene" width="720" height="400" aria-label="The experiment"></canvas>
+
+    <h2>THE BOARD IN YOUR HAND</h2>
     <div id="stage">
-      <div id="grid" class="grid" aria-label="Light grid"></div>
-      <div id="beakerWrap" hidden>
-        <div class="beaker"><div id="beaker" class="liquid"></div></div>
-        <button id="empty" type="button" class="small">Empty the beaker</button>
+      <div class="lcd" aria-label="The board's small screen">
+        <div class="vessel"><i id="lcdFill"></i></div>
+        <div class="lcdText"><span id="lcd1"></span><b id="lcd2"></b><span id="lcd3"></span></div>
       </div>
+      <div id="grid" class="grid" aria-label="Light grid"></div>
       <div class="meters">
         <div class="meter"><span>Motor</span><div class="track"><i id="motorBar"></i></div><b id="motorTxt">off</b></div>
         <div class="meter"><span>Speaker</span><div class="track"><i id="toneBar"></i></div><b id="toneTxt">silent</b></div>
@@ -72,7 +86,7 @@
         <span id="l3">Knob (press = button 3)</span>
       </div>
     </div>
-    <p class="hint keys">Keyboard: 1 2 = buttons, 3 or space = press the knob, ← → = turn the knob</p>
+    <p class="hint keys">No board? Keyboard: 1 2 = buttons, 3 or space = press the knob, ← → = turn the knob, hold S = shake, hold P = tilt to pour</p>
 
     <div id="reads" class="reads"></div>
     <canvas id="chart" width="640" height="170"></canvas>
@@ -82,17 +96,15 @@
       <summary>Sensors <span id="sensorMode" class="muted">(simulated: drag the sliders)</span></summary>
       <div class="sliders">
         <label>Distance <output id="oDist"></output><input id="sDist" type="range" min="20" max="1500" value="400"></label>
-        <label>Tilt left / right <output id="oRoll"></output><input id="sRoll" type="range" min="-80" max="80" value="0"></label>
+        <label>Tilt left / right <output id="oRoll"></output><input id="sRoll" type="range" min="-120" max="120" value="0"></label>
         <label>Tilt forward / back <output id="oPitch"></output><input id="sPitch" type="range" min="-80" max="80" value="0"></label>
         <label>Spin <output id="oSpin"></output><input id="sSpin" type="range" min="0" max="250" value="0"></label>
         <label>Sound <output id="oMic"></output><input id="sMic" type="range" min="0" max="100" value="0"></label>
-        <label>Nearness of the other board <output id="oBeacon"></output><input id="sBeacon" type="range" min="0" max="100" value="0"></label>
         <div class="row wrap">
-          <button id="doShake" type="button" class="small">Knock</button>
+          <button id="doShake" type="button" class="small">Shake (hold)</button>
           <button id="doFall" type="button" class="small">Drop for 0.3 s</button>
           <label class="check"><input id="doSwing" type="checkbox"> Swing</label>
           <label class="check"><input id="useMic" type="checkbox"> Use laptop microphone</label>
-          <label class="check" title="With only one board: the laptop plays the second board's tone. Bring the board near the laptop speaker."><input id="emitBeacon" type="checkbox"> Laptop plays the other board's tone</label>
         </div>
       </div>
     </details>
@@ -101,13 +113,15 @@
   <!-- 3. Plan -->
   <section id="plan" aria-label="Plan">
     <div id="planBody" class="empty">
-      <p>No experiment yet.</p>
-      <p>Press the microphone and say what you want to show, or pick a built-in experiment. No board needed: the bench in the middle simulates one.</p>
+      <p>Pick an experiment on the left.</p>
+      <p>Then do it with your hands: move the board, tilt it, swing it, turn the knob, press the buttons. The steps will appear here.</p>
+      <p>No board? The bench in the middle stands in for one: the sliders are your hands.</p>
     </div>
   </section>
 </main>
 
 <script src="engine.js"></script>
+<script src="scenes.js"></script>
 <script src="app.js"></script>
 </body>
 </html>

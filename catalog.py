@@ -13,9 +13,8 @@ Inputs
 - distance: time-of-flight sensor, 20 mm to about 4000 mm, 15 readings a second. A REAL measurement \
 of how far the nearest thing in front of the board is (a wall, a hand, a book).
 - tilt / shake / spin: 6-axis motion sensor (acceleration in g, rotation in deg/s). REAL.
-- mic: microphone, loudness of the room. REAL but uncalibrated.
-- beacon: how loudly the microphone hears the quiet fixed tone of a SECOND board (or of the laptop). \
-The nearer the other board, the louder: this is how two boards sense each other. REAL, relative (0-100 %).
+- mic: the LAPTOP's microphone (the board has none), loudness of the room. REAL but uncalibrated; \
+the class must tick "Use laptop microphone" on the page.
 - knob: endless rotary knob, counts clicks up and down, starts at 0, with a light ring.
 - button 1, button 2: push buttons, each with its own coloured light.
 - button 3: pressing the knob down. Use it as the third button.
@@ -24,13 +23,16 @@ Outputs
 - motor: one small DC motor with an off-centre weight on its shaft: spinning makes the board buzz \
 (vibration), harder the faster it spins.
 - speaker: tones. The laptop also plays the sounds, including clicks and noise.
-- the web page: big readouts, a live chart, a status line, and a coloured "beaker".
+- small screen on the board (160 x 80): what the student is holding and the main reading.
+- the web page: draws the whole experiment (the bench, the big beaker, the wall, the pendulum) \
+around the board, with big readouts, a live chart and a status line.
 Not available: temperature, voltage, current, light, pressure, magnetic-field or pH sensors, a camera, a heater.
 Two boards: a class may have several boards. A second board needs no laptop: holding its knob for \
-2 s makes it a "pole" that hums the beacon tone and buzzes harder as the first board comes near.
+2 s makes it a magnet pole that buzzes harder the nearer anything comes to its distance sensor. Two \
+students point their boards at each other and walk together.
 """
 
-SOURCES = ["knob", "distance", "beacon", "tilt", "mic", "shake", "spin", "time"]
+SOURCES = ["knob", "distance", "tilt", "mic", "shake", "spin", "time"]
 INDICATORS = ["universal", "litmus", "phenolphthalein", "methyl_orange", "bromothymol_blue", "red_cabbage"]
 ELEMENTS = ["none", "Na", "K", "Cu", "Li", "Ca", "Sr", "Ba", "B"]
 FX = ["none", "fizz", "precipitate", "flash", "explode", "heat", "cool", "smoke", "glow"]
@@ -72,13 +74,15 @@ EFFECTS = [
        intensity_source=E(["fixed"] + SOURCES, "fixed", "what sets the flame size (knob = fuel/oxygen valve)"),
        blow_out=B(False, "a blow at the microphone puts it out; any button relights"),
        crackle=B(True, "crackling sound")),
-    fx("reagents", "chemistry", "Reagents (a button pours one)",
-       "The beaker. Each entry of the plan's `reagents` is poured in by its button; the plan's `reactions` say "
-       "which mixtures give which colour and effect. Use it for any 'add A, then B' experiment. Needs `reagents`.",
-       "simulated",
-       base_color=C("#9fd8ff", "colour of the empty/starting solution"),
+    fx("reagents", "chemistry", "Reagents (pick, shake, pour)",
+       "The board is a small beaker and the page draws a big one. A button fills the small beaker with that "
+       "button's entry of the plan's `reagents`; shaking the board dissolves crystals; tilting it pours into the "
+       "big beaker, where the plan's `reactions` say which mixtures give which colour and effect. Use it for any "
+       "'add A, then B' experiment. Needs `reagents`.",
+       "the shaking and pouring are real, the chemicals are simulated",
+       base_color=C("#9fd8ff", "colour of the water the big beaker starts with"),
        mix_time_s=N(1.5, 0.1, 10, "seconds a colour change takes"),
-       reset_by=E(["shake", "none"], "shake", "shaking the board pours the beaker out")),
+       reset_by=E(["shake", "none"], "shake", "shaking hard with nothing in hand washes the big beaker out")),
     fx("ph_indicator", "chemistry", "Acid-base indicator",
        "LED shows the colour of an indicator at the current pH. Knob moves the pH, or button 1 adds acid, "
        "button 2 adds base, button 3 (knob press) goes back to the start.",
@@ -175,17 +179,16 @@ EFFECTS = [
     # -------------------------------------------------------------- physics
     fx("force_field", "physics", "Magnetic, gravitational or electric force (stronger when nearer)",
        "A force that grows as two things near each other: stronger vibration, brighter light, higher tone. "
-       "Use for magnets, gravity, Coulomb force. proximity=sound: two students each hold a board and bring "
-       "them together (the second board is a pole, see Two boards). proximity=distance: one board and a wall or hand.",
-       "the nearness is real, the force is simulated",
+       "Use for magnets, gravity, Coulomb force. The board senses a wall, a hand, or a second student's board "
+       "pointed at it (see Two boards).",
+       "the distance is real, the force is simulated",
        kind=E(["magnet_repel", "magnet_attract", "gravity", "electric", "generic"], "magnet_repel", "sets the readout label"),
-       proximity=E(["sound", "distance"], "sound", "sound = another board's beacon tone; distance = the distance sensor"),
        law=E(["inverse_square", "inverse", "linear"], "inverse_square", "how force depends on distance"),
-       near_mm=N(40, 20, 1000, "distance of full force (proximity=distance only)"),
-       far_mm=N(500, 50, 4000, "distance where the force is gone (proximity=distance only)"),
+       near_mm=N(40, 20, 1000, "distance of full force"),
+       far_mm=N(500, 50, 4000, "distance where the force is gone"),
        color=C("#ff1744", "light colour"),
        vibrate=B(True, "vibration follows the force"),
-       sound=B(False, "pitch follows the force (laptop speaker only when proximity=sound)")),
+       sound=B(False, "pitch follows the force")),
     fx("reaction_force", "physics", "Reaction force (Newton's third law)",
        "Push the board toward a wall: the faster the approach and the nearer the wall, the harder it kicks back "
        "(vibration and flash).",
@@ -303,6 +306,99 @@ EFFECTS = [
        "simulated",
        km_per_click=N(0.5, 0.1, 5, "km per knob click"),
        start_km=N(1, 0.1, 20, "distance at knob 0")),
+    fx("lever", "physics", "Lever balance (moments)",
+       "A beam on a pivot. Button 1 hangs one more weight on the left at a fixed arm, button 2 one more on the "
+       "right, the knob slides the right-hand weights along the beam, button 3 (knob press) clears the beam. "
+       "The grid tips to the side with the larger moment and turns green with a beep when F1 L1 = F2 L2.",
+       "simulated",
+       left_arm_cm=N(20, 5, 50, "arm of the left weights"),
+       right_arm_cm=N(10, 5, 50, "arm of the right weights at knob 0"),
+       cm_per_click=N(5, 1, 10, "how far one knob click slides the right weights (arm stays within 5..50 cm)"),
+       weight_n=N(0.5, 0.1, 10, "one weight, N")),
+    fx("buoyancy", "physics", "Buoyancy (Archimedes' principle)",
+       "Point the sensor down at the desk: lowering the board lowers a block into a tank of liquid. The "
+       "spring-balance reading falls as more of the block goes under and stays the same once it is fully under "
+       "(F = ρ g V). If the liquid can carry the block, it floats. Blue pixels = how much of the block is under.",
+       "the depth is real, the liquid is simulated",
+       depth_source=E(["distance", "knob"], "distance", "distance = lower the board; knob = 1 cm deeper per click"),
+       surface_mm=N(300, 50, 2000, "sensor reading at which the block touches the surface"),
+       block_height_cm=N(10, 1, 50, "height of the block"),
+       block_volume_cm3=N(200, 1, 5000, "volume of the block"),
+       block_weight_n=N(5, 0.1, 100, "weight of the block in air"),
+       liquid=E(["water", "salt_water", "oil", "alcohol"], "water", "what is in the tank")),
+    fx("induction", "physics", "Electromagnetic induction (Faraday, Lenz)",
+       "The board is a magnet and the wall or a hand is a coil. Moving toward it drives a current one way (red), "
+       "moving away the other way (blue), holding still gives none; faster = larger. The knob adds turns to the "
+       "coil. Galvanometer readout, chart and tone.",
+       "the motion is real, the current is simulated",
+       motion=E(["distance", "spin", "shake"], "distance",
+                "distance = move toward and away (has a direction); spin = a generator turning; shake = any movement"),
+       turns=N(100, 10, 1000, "coil turns at knob 0"),
+       turns_per_click=N(50, 0, 500, "turns added per knob click"),
+       sensitivity=N(1, 0.1, 10, "current per unit of speed"),
+       sound=B(True, "pitch follows the size of the current")),
+    fx("lens", "physics", "Convex lens (image formation)",
+       "The wall is a candle and the board is a convex lens, so the measured distance is the object distance u. "
+       "Shows the image distance v from 1/u + 1/v = 1/f, the magnification, and whether the image is real or "
+       "virtual, inverted or upright, enlarged or reduced. The grid draws the image: more pixels = larger, "
+       "warm colour = real and inverted, blue = virtual and upright; it beeps at u = 2f.",
+       "the object distance is real, the image is computed",
+       u_source=E(["distance", "knob"], "distance", "knob = 1 cm per click from start_cm"),
+       focal_cm=N(10, 2, 100, "focal length"),
+       start_cm=N(30, 1, 200, "object distance at knob 0 (u_source=knob)")),
+    fx("refraction", "physics", "Reflection and refraction of light",
+       "Tilting the board sets the angle of incidence of a ray. Shows the angle of reflection or, by Snell's "
+       "law, the angle of refraction in the medium. Coming out of the medium into air, the ray is totally "
+       "reflected past the critical angle (red, beep). Top row of the grid = incoming ray, bottom row = outgoing ray.",
+       "the angle is real, the ray is computed",
+       angle_source=E(["tilt", "knob"], "tilt", "knob = 5 degrees per click"),
+       medium=E(["water", "glass", "diamond", "mirror"], "water", "mirror = reflection only"),
+       direction=E(["into", "out_of"], "into", "air into the medium, or the medium out into air")),
+    fx("projectile", "physics", "Projectile motion",
+       "Tilting the board aims a launcher, the knob sets the launch speed, a button fires. A ball of light "
+       "crosses the grid for the real time of flight and lands with a click. Shows the angle, the speed, the "
+       "range, the greatest height and the time of flight.",
+       "the angle is real, the flight is computed",
+       angle_source=E(["tilt", "fixed"], "tilt", "tilt = aim by tilting the board"),
+       angle_deg=N(45, 0, 90, "launch angle when angle_source=fixed"),
+       start_speed=N(5, 1, 50, "launch speed at knob 0, m/s"),
+       speed_per_click=N(1, 0, 10, "m/s per knob click"),
+       fire_button=N(1, 1, 3, "button that fires"),
+       g=N(9.8, 1, 30, "gravity, m/s² (1.6 = the Moon)")),
+    fx("newton2", "physics", "Newton's second law (F = m a)",
+       "A cart on a track. The knob sets the pulling force, button 1 adds a mass to the cart, button 2 takes "
+       "one off, button 3 (knob press) lets the cart go: its light crosses the grid with a = F / m and the page "
+       "shows F, m, a and the time to cover the track.",
+       "simulated",
+       start_force_n=N(1, 0.1, 20, "force at knob 0"),
+       force_per_click=N(0.5, 0.1, 5, "N per knob click"),
+       cart_kg=N(0.5, 0.1, 10, "mass of the empty cart"),
+       add_kg=N(0.5, 0.1, 5, "each added mass"),
+       track_m=N(1, 0.2, 5, "length of the track")),
+    fx("oscillation", "physics", "Mass on a spring (simple harmonic motion)",
+       "Hang the board on a rubber band or a spring and let it bounce: times the bounces from the acceleration "
+       "and shows the period T, the frequency and the spring constant k = 4π² m / T².",
+       "real measurement",
+       mass_kg=N(0.15, 0.01, 5, "mass of the board and whatever hangs with it")),
+    fx("electromagnet", "physics", "Electromagnet",
+       "The knob sets the current, button 1 winds 10 more turns on the coil, button 2 takes 10 off, button 3 "
+       "(knob press) puts the iron core in or out. Strength follows turns × current, and is many times larger "
+       "with the core: one pixel per paper clip picked up, and the board buzzes with the pull.",
+       "simulated",
+       start_turns=N(20, 0, 200, "turns at the start"),
+       amps_per_click=N(0.2, 0.05, 2, "current per knob click (never below 0)"),
+       core_factor=N(5, 1, 50, "how many times stronger with the iron core")),
+    fx("specific_heat", "physics", "Heating two substances (specific heat capacity)",
+       "Two beakers on identical heaters, heating while the gate is on (use toggle). Left column of the grid = "
+       "substance A, right column = substance B, blue (cold) to red (hot). The chart shows both temperatures: "
+       "the one with the smaller specific heat capacity warms faster; water stops at 100 °C and boils.",
+       "simulated",
+       substance_a=E(["water", "oil", "sand", "alcohol", "iron", "copper"], "water", "left beaker"),
+       substance_b=E(["water", "oil", "sand", "alcohol", "iron", "copper"], "oil", "right beaker"),
+       mass_g=N(100, 10, 2000, "mass of each"),
+       power_w=N(100, 10, 2000, "heater power"),
+       start_c=N(20, -20, 90, "starting temperature"),
+       reset_button=N(3, 1, 3, "button that starts again")),
     # -------------------------------------------------------------- general
     fx("stopwatch", "general", "Stopwatch",
        "A button starts and stops it; button 3 (knob press) resets.",

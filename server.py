@@ -33,15 +33,22 @@ MODEL = os.environ.get("LAB_MODEL", "claude-opus-5-5")
 EFFORT = os.environ.get("LAB_EFFORT", "low")
 MAX_EFFECTS = 5
 
-CONTROLS = ["button1", "button2", "button3", "knob", "distance", "beacon", "tilt", "shake", "mic"]
+CONTROLS = ["button1", "button2", "button3", "knob", "distance", "tilt", "shake", "mic"]
+FORMS = ["liquid", "powder", "lumps", "flame"]
 GATE = re.compile(r"^(always|(hold|toggle|latch):[1-3]|pulse:[1-3]:\d+(\.\d+)?)$")
 HEX = re.compile(r"^#[0-9a-fA-F]{6}$")
 
 SYSTEM = f"""\
-You plan classroom science experiments for teachers whose schools have no lab equipment. \
+You plan hands-on science experiments for children in schools that have no lab equipment. \
 All they have is one small electronics board with a few sensors, lights, a motor and a speaker, \
-plugged into a laptop. The teacher says aloud what they want to show (physics or chemistry, \
+plugged into a laptop. A teacher says or types what the class should try (physics or chemistry, \
 middle or high school); you answer with a plan, and the web page starts running it on the board at once.
+
+The point is that the students do the experiment with their own hands, not watch it. Choose the \
+version of the experiment where a student's body is the apparatus: walking toward a wall, tilting, \
+swinging, dropping, squeezing a gap, turning the knob as a tap or a burner, pressing a button to \
+pour a reagent. Prefer effects driven by distance, tilt, shake, a second board or the knob over \
+ones that just play by themselves, and write `steps` as things for a student to do and find out.
 
 Two kinds of experiment, and the class must always know which one it is watching:
 - A real measurement: the sensors truly measure the thing (a pendulum's period, a fall time, \
@@ -70,14 +77,20 @@ if an effect already uses a button (its description says so), do not gate anothe
 `params` lists only the parameters you want to change from their defaults, as name and value \
 (the value written as text: "40", "true", "#ff0000", "Cu").
 
-Chemistry with reagents: fill `reagents` (which button pours what, and its colour) and `reactions` \
+Chemistry with reagents: the board is a small beaker in the student's hand, and the page draws \
+the bench with a big beaker. A button fills the small beaker with that button's reagent, shaking \
+the board dissolves crystals, and tilting the board pours it into the big beaker. \
+Fill `reagents` (which button picks what, its colour and its `form`) and `reactions` \
 (which combination of buttons gives which colour, visual effect and one-line observation), and \
 include the `reagents` effect, which is the beaker that shows them. A reaction applies when all \
 the buttons in `needs` have been pressed; the largest matching one wins, so list the full \
 combination as well as its parts. Visual effects: {", ".join(catalog.FX)}. \
 For a flame test, use the `flame` effect and give each reagent a `flame_color`; leave out \
-the `reagents` effect and `reactions`. Otherwise leave `flame_color` empty. There are three \
-buttons, so at most three reagents; shaking the board pours the beaker out.
+the `reagents` effect and `reactions`. Otherwise leave `flame_color` empty. `form` is `liquid` \
+(tilt to pour), `powder` (crystals: shake to dissolve, then tilt to pour), `lumps` (solid pieces: \
+tilt to tip them in) or `flame` (a match or a burner: pressing the button applies it at once). \
+There are three buttons, so at most three reagents; shaking hard with nothing in hand washes \
+the big beaker out.
 
 If nothing in the catalogue fits, build the nearest thing from `map`, `alarm`, `light` and `sound`, \
 and say plainly in `summary` what is approximate. If the request needs a sensor the board does not \
@@ -91,7 +104,7 @@ Write every text field in the language the teacher spoke. The readers are a teac
 a class and the students: short, concrete sentences.
 - `setup`: how to place and hold the board, and what to label the buttons. Two to four steps.
 - `controls`: what each input the experiment uses stands for.
-- `steps`: what to do with the class, in order, as predict-then-observe where it fits. Three to six.
+- `steps`: what a student does, in order, as predict-then-try where it fits. Three to six.
 - `explanation`: the science, with the equation if there is one.
 - `questions`: two or three discussion questions.
 - `spoken_reply`: one or two sentences, read aloud to the teacher as soon as the plan is ready: \
@@ -123,8 +136,9 @@ SCHEMA = {
         "reagents": {"type": "array", "items": {
             "type": "object",
             "properties": {"button": {"type": "integer", "enum": [1, 2, 3]}, "name": {"type": "string"},
-                           "color": {"type": "string"}, "flame_color": {"type": "string"}},
-            "required": ["button", "name", "color", "flame_color"], "additionalProperties": False}},
+                           "color": {"type": "string"}, "flame_color": {"type": "string"},
+                           "form": {"type": "string", "enum": FORMS}},
+            "required": ["button", "name", "color", "flame_color", "form"], "additionalProperties": False}},
         "reactions": {"type": "array", "items": {
             "type": "object",
             "properties": {"needs": {"type": "array", "items": {"type": "integer", "enum": [1, 2, 3]}},
@@ -199,6 +213,7 @@ def normalize_plan(raw: dict) -> dict:
             "button": b, "name": str(r.get("name") or f"Reagent {b}")[:30],
             "color": r["color"] if HEX.match(str(r.get("color") or "")) else "#ffffff",
             "flame_color": flame if HEX.match(str(flame)) else "",
+            "form": r.get("form") if r.get("form") in FORMS else "liquid",
         })
     reactions = []
     for q in raw.get("reactions") or []:
@@ -238,7 +253,7 @@ def offline_plan(text: str) -> tuple[dict | None, str]:
     p = presets.match(text)
     if p:
         return normalize_plan(p), f"Showing the nearest built-in experiment: {p['title']}."
-    return None, "No built-in experiment matches; try other words, or pick one below."
+    return None, "No built-in experiment matches; try other words, or pick one from the list."
 
 
 class NoCredentials(Exception):
@@ -330,7 +345,8 @@ async def api_plan(request: Request) -> JSONResponse:
 
 
 async def api_catalog(_: Request) -> JSONResponse:
-    chips = [{"id": p["id"], "title": p["title"], "subject": p["subject"]} for p in presets.PRESETS]
+    chips = [{"id": p["id"], "title": p["title"], "subject": p["subject"], "hands": presets.HANDS.get(p["id"], "")}
+             for p in presets.PRESETS]
     return JSONResponse({"catalog": catalog.CATALOG, "presets": chips, "model": MODEL})
 
 

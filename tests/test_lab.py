@@ -19,8 +19,8 @@ import catalog  # noqa: E402
 import presets  # noqa: E402
 import server  # noqa: E402
 
-REAGENTS = [{"button": 1, "name": "A", "color": "#ff0000", "flame_color": "#00ff00"},
-            {"button": 2, "name": "B", "color": "#0000ff", "flame_color": ""}]
+REAGENTS = [{"button": 1, "name": "A", "color": "#ff0000", "flame_color": "#00ff00", "form": "liquid"},
+            {"button": 2, "name": "B", "color": "#0000ff", "flame_color": "", "form": "powder"}]
 REACTIONS = [{"needs": [1, 2], "color": "#ffffff", "fx": "fizz", "note": "mixed"}]
 
 # Drives the engine for `secs` seconds. `script(t)` returns the raw inputs at time t,
@@ -44,7 +44,7 @@ function run(planJson, secs, scriptSrc) {
     out.clicks += O.clicks; out.beeps += O.beeps.length; if (O.tone) out.tones++;
     if (O.msg && out.msgs.indexOf(O.msg) < 0) out.msgs.push(O.msg);
     out.frames.push({t: t, vib: O.vib, px: O.px[4].slice(), sum: O.px.reduce(function (a, p) { return a + p[0] + p[1] + p[2]; }, 0),
-                     reads: O.reads, tone: O.tone, beaker: O.beaker});
+                     reads: O.reads, tone: O.tone, scene: O.scene && O.scene.kind === 'pour' ? O.scene : null, lcd: O.lcd, grid: O.px, plots: O.plots, msg: O.msg});
   }
   return JSON.stringify(out);
 }
@@ -56,7 +56,7 @@ BUSY = """function (t) {
   var k = Math.floor(t * 30), presses = [Math.floor(t / 1.3), Math.floor(t / 2.1), Math.floor(t / 3.7)];
   return {dist: 300 + 280 * Math.sin(t * 1.7), ax: 0.5 * Math.sin(t * 3), ay: 0.3 * Math.cos(t * 2), az: (k % 97 < 6) ? 0.05 : 0.9,
           gx: 80 * Math.sin(t * 4), gy: 20, gz: 5, knob: Math.floor(t * 1.5) - 3, mic: 0.5 + 0.5 * Math.sin(t),
-          beacon: 400 + 380 * Math.sin(t * 0.9), down: [k % 40 < 10, k % 50 < 10, k % 60 < 10], presses: presses};
+          down: [k % 40 < 10, k % 50 < 10, k % 60 < 10], presses: presses};
 }"""
 STILL = "function (t) { return {dist: %s, az: 1, knob: %s, presses: [%s, 0, 0], down: [false, false, false]}; }"
 
@@ -75,6 +75,16 @@ def run(plan: dict, secs: float = 12, script: str = BUSY) -> dict:
 
 def one(effect: str, gate: str = "always", **params) -> dict:
     return {"effects": [{"effect": effect, "gate": gate, "params": params}], "reagents": REAGENTS, "reactions": REACTIONS}
+
+
+def at(frames: list, t: float) -> dict:
+    """The first frame at or after time t."""
+    return next(f for f in frames if f["t"] >= t)
+
+
+def val(frame: dict, label: str):
+    """The value of the readout with this label in a frame, or None if it is not shown."""
+    return next((r["value"] for r in frame["reads"] if r["label"] == label), None)
 
 
 def test_every_effect_is_implemented():
@@ -106,27 +116,23 @@ def test_every_enum_option_runs():
 
 def test_force_grows_as_the_wall_gets_nearer():
     def vib(mm):
-        return run(one("force_field", proximity="distance"), 1, STILL % (mm, 0, 0))["frames"][-1]["vib"]
+        return run(one("force_field"), 1, STILL % (mm, 0, 0))["frames"][-1]["vib"]
     assert vib(60) > vib(120) > vib(300) > 0
     assert vib(600) == 0
     assert abs(vib(80) / vib(160) - 4) < 0.01          # inverse square
 
 
-def test_two_boards_buzz_harder_as_the_other_tone_gets_louder():
-    # Quiet room for 3 s (level 40), then the other board's tone rises to 2000 and falls away again.
+def test_a_second_board_pointed_at_this_one_is_a_magnet():
+    # Two students walk together with their boards pointed at each other: 1 m to 5 cm and back.
     script = """function (t) {
-      var lv = t < 3 ? 40 : t < 9 ? 40 + (t - 3) / 6 * 1960 : t < 12 ? 2000 - (t - 9) / 3 * 1960 : 40;
-      return {az: 1, beacon: lv, presses: [0, 0, 0]};
+      var mm = t < 6 ? 1000 - t / 6 * 950 : 50 + (t - 6) / 6 * 950;
+      return {az: 1, dist: mm, presses: [0, 0, 0]};
     }"""
-    f = run(one("force_field"), 14, script)["frames"]         # proximity defaults to sound
+    f = run(presets.BY_ID["magnet"] and server.normalize_plan(presets.BY_ID["magnet"]), 12, script)["frames"]
     at = lambda t: next(x for x in f if x["t"] >= t)
-    assert at(2.5)["vib"] == 0                                 # nothing near: no force
-    assert 0 < at(5)["vib"] < at(7)["vib"] < at(8.9)["vib"]    # nearer and nearer
-    assert at(8.9)["vib"] > 0.9
-    assert at(13.5)["vib"] < 0.05                              # gone again
-    # The level is ranged on what was heard, so a board twice as loud gives the same curve.
-    loud = run(one("force_field"), 14, script.replace("return {az: 1, beacon: lv", "return {az: 1, beacon: lv * 2"))["frames"]
-    assert abs(next(x for x in loud if x["t"] >= 7)["vib"] - at(7)["vib"]) < 0.02
+    assert at(1)["vib"] == 0                                    # far apart: no force
+    assert 0 < at(4.5)["vib"] < at(5.2)["vib"] < at(5.9)["vib"]  # nearer and nearer
+    assert at(5.9)["vib"] > 0.5 and at(11.5)["vib"] == 0
 
 
 def test_flame_default_is_red_and_yellow_and_reagent_recolours_it():
@@ -139,15 +145,34 @@ def test_flame_default_is_red_and_yellow_and_reagent_recolours_it():
     assert px[1] > px[0]                                # reagent 1 burns green
 
 
-def test_reagents_mix_and_react():
-    both = "function (t) { return {az: t > 6 && t < 6.2 ? 2.5 : 1, presses: [t > 1 ? 1 : 0, t > 2 ? 1 : 0, 0]}; }"
-    r = run(one("reagents"), 8, both)
-    assert "mixed" in r["msgs"] and r["clicks"] > 0     # the reaction's note and its fizz
+# Raw inputs: a button picks a reagent up, shaking dissolves, tilting pours.
+POUR = """function (t) {
+  var tilt = %s, shake = %s;
+  var a = tilt * Math.PI / 180;
+  return {az: shake ? 1 + 1.2 * Math.sin(t * 40) : Math.cos(a), ay: shake ? 0 : Math.sin(a), ax: shake ? Math.sin(t * 37) : 0,
+          presses: [%s, %s, 0], down: [false, false, false]};
+}"""
+
+
+def test_reagents_pick_shake_and_pour():
+    # A (liquid) at 0.5 s, poured 1-4 s; B (crystals) at 5 s, tilted at once 5.5-6.5 s (nothing
+    # pours), shaken 7-9 s, poured 9.5-12.5 s; then hands empty and a hard shake 14-15 s.
+    tilt = "(t > 1 && t < 4) || (t > 5.5 && t < 6.5) || (t > 9.5 && t < 12.5) ? 80 : 0"
+    shake = "(t > 7 && t < 9) || (t > 14 && t < 15)"
+    r = run(one("reagents"), 16, POUR % (tilt, shake, "t > 0.5 ? 1 : 0", "t > 5 ? 1 : 0"))
     at = lambda t: next(f for f in r["frames"] if f["t"] >= t)
-    assert at(1.9)["reads"][0]["value"] == "A"
-    assert at(5)["reads"][0]["value"] == "A + B"
-    assert min(at(5)["beaker"]) > 200                   # turned white, the reaction colour
-    assert at(7)["reads"][0]["value"] == "(empty)"        # a shake poured it out
+    val = lambda fr, label: next(x["value"] for x in fr["reads"] if x["label"] == label)
+    assert val(at(0.8), "In your hand") == "A" and val(at(0.8), "In the big beaker") == "(empty)"
+    assert at(0.8)["scene"]["hand"]["level"] == 1                     # picked up, nothing poured yet
+    assert val(at(3.9), "In the big beaker") == "A"                     # tilting poured it
+    assert at(2)["scene"]["pouring"] > 0.9 and at(3.9)["scene"]["hand"]["level"] == 0
+    assert at(6.4)["scene"]["hand"]["level"] == 1                     # crystals do not pour
+    assert at(6.4)["lcd"]["big"] == "SHAKE"
+    assert at(9.2)["scene"]["hand"]["mixed"] == 1                     # shaking dissolved them
+    assert val(at(12.4), "In the big beaker") == "A + B"
+    assert "mixed" in r["msgs"] and r["clicks"] > 0                     # the reaction's note and its fizz
+    assert min(at(13.5)["scene"]["beaker"]["color"]) > 200              # turned white, the reaction colour
+    assert val(at(15.5), "In the big beaker") == "(empty)"              # a hard shake washed it out
 
 
 def test_titration_endpoint():
@@ -156,6 +181,363 @@ def test_titration_endpoint():
     ph = lambda t: next(x["value"] for x in next(f for f in r["frames"] if f["t"] >= t)["reads"] if x["label"] == "pH")
     assert ph(1) < 2 and ph(9) > 11                     # 4 mL in, then 36 mL in, of 25 mL to the endpoint
     assert any("Endpoint" in m for m in r["msgs"])
+
+
+# ---- the ten physics simulations. Tilting the board by a degrees: ax = sin a, az = cos a.
+TILTED = "function (t) { return {ax: %s, az: %s, knob: 0, presses: [0, 0, 0]}; }"
+
+
+def test_lever_balances_when_the_moments_are_equal():
+    # 0.5 N weights. Left: 2 at 20 cm (t = 1, 2). Right: 4 at 10 cm (t = 3..6). Then the right
+    # weights slide out one click (t = 9), and the knob press clears the beam (t = 11).
+    script = """function (t) {
+      var s = Math.floor(t);
+      return {az: 1, knob: t > 9 ? 1 : 0, presses: [Math.min(s, 2), Math.min(Math.max(s - 2, 0), 4), t > 11 ? 1 : 0]};
+    }"""
+    r = run(one("lever"), 12.5, script)
+    f = r["frames"]
+    assert val(at(f, 0.5), "Beam") == "empty"
+    two = at(f, 2.5)                                    # only the left side loaded
+    assert val(two, "Left moment F₁L₁") == 20 and val(two, "Right moment F₂L₂") == 0 and val(two, "Beam") == "tips left"
+    assert sum(two["grid"][6]) > 0 and sum(two["grid"][2]) > 0 and sum(two["grid"][3]) == 0    # left end down, right end up
+    three = at(f, 5.5)                                  # 3 weights at 10 cm: 15 N·cm against 20
+    assert val(three, "Right moment F₂L₂") == 15 and val(three, "Beam") == "tips left"
+    four = at(f, 6.5)                                   # 4 × 0.5 N × 10 cm = 2 × 0.5 N × 20 cm
+    assert val(four, "Left force F₁") == 1 and val(four, "Right force F₂") == 2
+    assert val(four, "Left moment F₁L₁") == val(four, "Right moment F₂L₂") == 20 and val(four, "Beam") == "balanced"
+    assert four["grid"][3] == four["grid"][4] == four["grid"][5] == [0, 255, 60]               # level and green
+    slid = at(f, 9.5)                                   # same weights, longer arm
+    assert val(slid, "Right arm L₂") == 15 and val(slid, "Right moment F₂L₂") == 30 and val(slid, "Beam") == "tips right"
+    assert sum(slid["grid"][8]) > 0 and sum(slid["grid"][0]) > 0
+    assert val(at(f, 12), "Beam") == "empty"
+    assert r["beeps"] == 1 and any("Balanced" in m for m in r["msgs"])                         # one beep, on reaching balance
+    # The arm stays on the beam however far the knob is turned.
+    far = run(one("lever"), 1, "function (t) { return {az: 1, knob: 99, presses: [0, 0, 0]}; }")["frames"][-1]
+    assert val(far, "Right arm L₂") == 50
+
+
+def test_buoyancy_reading_falls_with_depth_then_stays():
+    # The sensor reading falls 20 mm a second; the 10 cm block touches the surface at 300 mm (t = 2.5)
+    # and is fully under at 200 mm (t = 7.5).
+    lower = "function (t) { return {az: 1, dist: 350 - 20 * t, presses: [0, 0, 0]}; }"
+    f = run(one("buoyancy"), 10, lower)["frames"]
+    reading = lambda t: val(at(f, t), "Balance reading")
+    full = 1000 * 9.81 * 200e-6                         # ρ g V for 200 cm³ of water: 1.96 N
+    assert reading(1) == 5 and val(at(f, 1), "Block") == "in air"
+    assert reading(3.5) > reading(4.5) > reading(5.5) > reading(6.5) > reading(8)
+    assert abs(reading(5) - (5 - full / 2)) < 0.03      # half under
+    assert abs(reading(8) - (5 - full)) < 1e-6 and reading(8) == reading(9) == reading(9.9)
+    under = at(f, 9)
+    assert val(under, "Immersed volume V") == 200 and abs(val(under, "Buoyant force F = ρgV") - full) < 1e-6
+    assert val(under, "Block") == "fully under" and "Balance reading N" in under["plots"]
+    assert sum(at(f, 1)["grid"][7][:2]) > 0 and at(f, 1)["grid"][7][2] < 50                    # in air: no blue yet
+    assert all(px[2] == 255 for px in under["grid"])                                            # all of it under: all blue
+    # Denser liquid, larger force.
+    force = lambda liquid: val(run(one("buoyancy", liquid=liquid), 1, STILL % (100, 0, 0))["frames"][-1], "Buoyant force F = ρgV")
+    assert force("salt_water") > force("water") > force("oil") > force("alcohol") > 0
+    assert abs(force("alcohol") / force("water") - 0.79) < 1e-6
+    # The knob lowers the block 1 cm a click.
+    f = run(one("buoyancy", depth_source="knob"), 1, STILL % (500, 4, 0))["frames"]
+    assert val(f[-1], "Immersed volume V") == 80
+
+
+def test_buoyancy_a_light_block_floats():
+    lower = "function (t) { return {az: 1, dist: 350 - 20 * t, presses: [0, 0, 0]}; }"
+    r = run(one("buoyancy", block_weight_n=1), 10, lower)       # 1 N, but water can push with 1.96 N
+    f = r["frames"]
+    assert val(at(f, 3), "Block") == "partly under" and val(at(f, 3), "Balance reading") > 0
+    for t in (6, 8, 9.9):                               # it floats, and pushing the board lower changes nothing
+        x = at(f, t)
+        assert val(x, "Block") == "floating" and val(x, "Balance reading") == 0
+        assert abs(val(x, "Buoyant force F = ρgV") - 1) < 1e-9
+        assert abs(val(x, "Immersed volume V") - 1 / (1000 * 9.81) * 1e6) < 0.01     # V = W / ρg: 102 cm³
+    assert any("floats" in m for m in r["msgs"]) and r["beeps"] == 1
+    # A 5 N block of the same size sinks in every liquid.
+    assert not any("floats" in m for m in run(one("buoyancy"), 10, lower)["msgs"])
+
+
+def test_induction_follows_the_direction_and_speed_of_the_motion():
+    # Still, toward the coil at 10 cm/s, still, away at 10 cm/s, still.
+    move = """function (t) {
+      var d = t < 2 ? 400 : t < 4 ? 400 - 100 * (t - 2) : t < 6 ? 200 : t < 8 ? 200 + 100 * (t - 6) : 400;
+      return {az: 1, dist: d, knob: %d, presses: [0, 0, 0]};
+    }"""
+    cur = lambda f, t: val(at(f, t), "Induced current (simulated)")
+    f = run(one("induction"), 10, move % 0)["frames"]
+    assert cur(f, 1.5) == 0 and cur(f, 5.5) == 0 and cur(f, 9.5) == 0           # still: none
+    assert abs(cur(f, 3.5) - 10) < 0.5 and abs(cur(f, 7.5) + 10) < 0.5          # 100 turns × 0.1 m/s, one way then the other
+    toward, away, still = at(f, 3.5), at(f, 7.5), at(f, 5.5)
+    assert toward["px"][0] > toward["px"][2] and away["px"][2] > away["px"][0] and still["sum"] == 0    # red, blue, dark
+    assert toward["plots"]["Induced current mA"] > 0 > away["plots"]["Induced current mA"]
+    assert toward["tone"] and not still["tone"]
+    assert val(toward, "Motion") == "approaching" and val(still, "Motion").startswith("still")
+    # More turns, more current: as a parameter, and from the knob (50 turns a click).
+    more = run(one("induction", turns=300), 10, move % 0)["frames"]
+    assert abs(cur(more, 3.5) / cur(f, 3.5) - 3) < 0.01
+    knob = run(one("induction"), 10, move % 4)["frames"]
+    assert val(at(knob, 3.5), "Coil turns") == 300 and abs(cur(knob, 3.5) / cur(f, 3.5) - 3) < 0.01
+    fast = run(one("induction", sensitivity=2), 10, move % 0)["frames"]
+    assert abs(cur(fast, 3.5) / cur(f, 3.5) - 2) < 0.01
+    assert run(one("induction", sound=False), 10, move % 0)["tones"] == 0
+
+
+def test_induction_ignores_a_reading_that_appears_or_jumps():
+    # Nothing in view, then a wall at 30 cm, gone, back, a jump to 2 m and back: nothing has moved.
+    script = """function (t) {
+      var d = t < 1 ? null : t < 2 ? 300 : t < 3 ? 4000 : t < 4 ? 300 : t < 5 ? 2000 : 300;
+      return {az: 1, dist: d, presses: [0, 0, 0]};
+    }"""
+    f = run(one("induction", turns=1000, sensitivity=10), 7, script)["frames"]
+    assert all(val(x, "Induced current (simulated)") == 0 for x in f)
+    assert all(x["sum"] == 0 for x in f)
+
+
+def test_induction_by_spinning_or_shaking_has_no_direction():
+    spin = "function (t) { return {az: 1, gz: t < 2 ? 0 : %d, presses: [0, 0, 0]}; }"
+    f = run(one("induction", motion="spin"), 4, spin % 360)["frames"]
+    assert val(at(f, 1), "Induced current (simulated)") == 0
+    assert abs(val(at(f, 3), "Induced current (simulated)") - 100) < 1e-6       # 100 turns × 1 turn a second
+    back = run(one("induction", motion="spin"), 4, spin % -360)["frames"]
+    assert at(back, 3)["px"] == at(f, 3)["px"] and at(f, 3)["px"][2] == 0       # the same amber either way
+    shake = "function (t) { return {az: t < 2 ? 1 : 1.5, presses: [0, 0, 0]}; }"
+    f = run(one("induction", motion="shake"), 4, shake)["frames"]
+    assert val(at(f, 1), "Induced current (simulated)") == 0 and val(at(f, 3.9), "Induced current (simulated)") > 40
+
+
+def test_lens_image_distance_and_kind():
+    def lens(mm, **params):
+        return run(one("lens", **params), 1, STILL % (mm, 0, 0))["frames"][-1]
+    x = lens(300)                                       # u = 30 cm, f = 10 cm: beyond 2f
+    assert abs(val(x, "Image distance v") - 15) < 1e-9 and abs(val(x, "Magnification") - 0.5) < 1e-9
+    assert val(x, "Image") == "real, inverted, reduced"
+    assert x["grid"][2] == [255, 150, 30] and sum(x["grid"][6]) == 0             # warm, small, hanging from the top
+    x = lens(150)                                       # between f and 2f
+    assert abs(val(x, "Image distance v") - 30) < 1e-9 and abs(val(x, "Magnification") - 2) < 1e-9
+    assert val(x, "Image") == "real, inverted, enlarged"
+    x = lens(200)                                       # at 2f: as far behind the lens, the same size
+    assert abs(val(x, "Image distance v") - 20) < 1e-9 and val(x, "Image") == "real, inverted, same size"
+    assert val(lens(202), "Image") == "real, inverted, same size"               # 2 mm off is as near as a hand holds it
+    assert val(lens(205), "Image") == "real, inverted, reduced" and val(lens(195), "Image") == "real, inverted, enlarged"
+    x = lens(50)                                        # inside f: a magnifying glass
+    assert abs(val(x, "Image distance v") + 10) < 1e-9 and abs(val(x, "Magnification") - 2) < 1e-9
+    assert val(x, "Image") == "virtual, upright, enlarged"
+    assert x["grid"][6] == [50, 110, 255] and sum(x["grid"][0]) == 0             # blue, standing on the bottom
+    x = lens(100)                                       # at f
+    assert val(x, "Image") == "none (u = f)" and val(x, "Image distance v") is None and "no image" in x["msg"] and x["sum"] == 0
+    for mm in (99, 101):                                # next to f the image is huge: it just fills the grid
+        x = lens(mm)
+        assert val(x, "Magnification") > 90 and all(max(px) > 0 for px in x["grid"])
+    x = lens(250, focal_cm=25)
+    assert val(x, "Image") == "none (u = f)"
+    assert val(run(one("lens"), 1, "function (t) { return {az: 1, presses: [0, 0, 0]}; }")["frames"][-1], "Object distance u") == "out of range"
+    # By the knob: 1 cm a click from start_cm.
+    x = run(one("lens", u_source="knob", start_cm=25), 1, STILL % (900, 5, 0))["frames"][-1]
+    assert val(x, "Object distance u") == 30 and abs(val(x, "Image distance v") - 15) < 1e-9
+
+
+def test_lens_beeps_on_passing_2f():
+    sweep = "function (t) { return {az: 1, dist: 300 - 30 * t, presses: [0, 0, 0]}; }"     # 30 cm in to 15 cm
+    assert run(one("lens"), 5, sweep)["beeps"] == 1
+    assert run(one("lens"), 5, STILL % (300, 0, 0))["beeps"] == 0
+    assert run(one("lens"), 5, STILL % (200, 0, 0))["beeps"] == 0                           # sitting at 2f is not passing it
+
+
+def test_refraction_snell_and_total_internal_reflection():
+    import math
+    tilt = lambda a: TILTED % (math.sin(math.radians(a)), math.cos(math.radians(a)))
+    x = run(one("refraction"), 1, tilt(30))["frames"][-1]                      # air into water
+    assert abs(val(x, "Angle of incidence") - 30) < 0.01
+    assert abs(val(x, "Angle of refraction") - 22.08) < 0.05                   # asin(sin 30° / 1.33)
+    assert val(x, "Refractive index of water") == 1.33 and val(x, "Critical angle") is None
+    assert "toward the normal" in val(x, "Ray")
+    x = run(one("refraction", medium="glass", direction="out_of"), 1, tilt(30))["frames"][-1]
+    assert abs(val(x, "Angle of refraction") - 48.59) < 0.05                   # asin(1.5 sin 30°): away from the normal
+    assert abs(val(x, "Critical angle") - 41.81) < 0.05
+    r = run(one("refraction", medium="glass", direction="out_of"), 1, tilt(45))
+    x = r["frames"][-1]                                                        # past 41.8°: nothing gets out
+    assert val(x, "Angle of refraction") is None and abs(val(x, "Angle of reflection") - 45) < 0.01
+    assert val(x, "Ray") == "totally reflected" and x["msg"] == "Total internal reflection" and r["beeps"] == 1
+    assert max(x["grid"][6:], key=sum)[0] > 150 and all(px[2] == 0 for px in x["grid"][6:])       # the outgoing ray is red
+    # Into a medium there is never total reflection, and the critical angle falls as n grows.
+    for medium, n in (("water", 1.33), ("glass", 1.5), ("diamond", 2.42)):
+        r = run(one("refraction", medium=medium), 1, tilt(80))
+        assert abs(val(r["frames"][-1], "Angle of refraction") - math.degrees(math.asin(math.sin(math.radians(80)) / n))) < 0.05
+        assert r["beeps"] == 0
+        x = run(one("refraction", medium=medium, direction="out_of"), 1, tilt(10))["frames"][-1]
+        assert abs(val(x, "Critical angle") - math.degrees(math.asin(1 / n))) < 0.05
+    x = run(one("refraction", medium="mirror"), 1, tilt(37))["frames"][-1]
+    assert abs(val(x, "Angle of reflection") - 37) < 0.01 and val(x, "Angle of refraction") is None
+    # By the knob: 5 degrees a click, never past 89.
+    x = run(one("refraction", angle_source="knob"), 1, STILL % (500, 6, 0))["frames"][-1]
+    assert val(x, "Angle of incidence") == 30 and abs(val(x, "Angle of refraction") - 22.08) < 0.05
+    assert val(run(one("refraction", angle_source="knob"), 1, STILL % (500, 40, 0))["frames"][-1], "Angle of incidence") == 89
+
+
+def test_projectile_range_height_and_time():
+    fire = "function (t) { return {az: 1, knob: 0, presses: [t > 1 ? 1 : 0, 0, 0]}; }"
+    r = run(one("projectile", angle_source="fixed", angle_deg=45, start_speed=10), 4, fire)
+    f = r["frames"]
+    assert val(at(f, 0.5), "Range R") is None and "fire" in at(f, 0.5)["msg"] and 0 < at(f, 0.5)["sum"]   # the aim, no result yet
+    assert val(at(f, 2), "Range R") is None and val(at(f, 2), "In flight") > 0.9    # still in the air at 1 s of 1.44
+    x = at(f, 3)
+    assert abs(val(x, "Range R") - 10.2) < 0.01         # v² sin 2θ / g = 100 / 9.8
+    assert abs(val(x, "Greatest height H") - 2.551) < 0.001 and abs(val(x, "Time of flight T") - 1.443) < 0.001
+    assert r["clicks"] == 1 and any("Landed" in m for m in r["msgs"])
+    # The ball crosses from the left column to the right, and is highest half way.
+    col = lambda x: sum(c * sum(px) for i, px in enumerate(x["grid"]) for c in [i % 3]) / x["sum"]
+    row = lambda x: sum(c * sum(px) for i, px in enumerate(x["grid"]) for c in [i // 3]) / x["sum"]
+    start, mid, end = at(f, 1.1), at(f, 1.05 + 1.443 / 2), at(f, 2.4)
+    assert col(start) < 0.3 and abs(col(mid) - 1) < 0.15 and col(end) > 1.7
+    assert row(start) > 1.6 and abs(row(mid) - 1) < 0.15 and row(end) > 1.6          # row 2 is the ground
+    assert at(f, 1.7)["plots"]["Height m"] > 2.4
+    lands = [x["t"] for x in f if val(x, "Range R") is not None][0]
+    assert abs(lands - (1 + 1.443)) < 0.1               # the flight on the grid takes the real time
+
+
+def test_projectile_aim_speed_and_gravity():
+    import math
+    fire = "function (t) { return {ax: %s, az: %s, knob: %d, presses: [t > 1 ? 1 : 0, 0, 0]}; }"
+
+    def shot(deg, knob=0, secs=4, **params):
+        script = fire % (math.sin(math.radians(deg)), math.cos(math.radians(deg)), knob)
+        return run(one("projectile", **params), secs, script)["frames"]
+    r30, r45, r60 = (val(shot(a)[-1], "Range R") for a in (30, 45, 60))        # 5 m/s, aimed by tilting
+    assert abs(r45 - 25 / 9.8) < 0.01 and abs(r30 - r60) < 0.01 and abs(r30 - 25 * math.sin(math.radians(60)) / 9.8) < 0.01
+    up = shot(90)[-1]                                   # straight up: comes straight back down
+    assert abs(val(up, "Range R")) < 1e-9 and abs(val(up, "Greatest height H") - 25 / 19.6) < 0.01
+    x = shot(45, knob=5)[-1]                            # twice the speed: four times as far
+    assert val(x, "Launch speed v") == 10 and abs(val(x, "Range R") - 4 * r45) < 0.01
+    # On the Moon the flight is long: the grid shows it in 4 s, the readout gives the real time.
+    f = shot(45, secs=7, start_speed=10, g=1.6)
+    assert val(at(f, 4.5), "Time of flight T") is None
+    assert abs(val(at(f, 5.5), "Time of flight T") - 2 * 10 * math.sin(math.radians(45)) / 1.6) < 0.01
+    assert abs(val(f[-1], "Range R") - 62.5) < 0.01
+
+
+def test_newton2_acceleration_and_time():
+    # Button 1 adds a mass at t = 1, the knob press lets the cart go at t = 2; button 2 takes the mass
+    # off at t = 5 and is pressed again at t = 6; the cart goes again at t = 7.
+    script = """function (t) {
+      return {az: 1, knob: %d, presses: [t > 1 ? 1 : 0, t > 6 ? 2 : t > 5 ? 1 : 0, t > 7 ? 2 : t > 2 ? 1 : 0]};
+    }"""
+    f = run(one("newton2"), 10, script % 0)["frames"]
+    a = lambda t: val(at(f, t), "Acceleration a = F/m")
+    assert val(at(f, 0.5), "Force F") == 1 and val(at(f, 0.5), "Mass m") == 0.5 and a(0.5) == 2
+    assert val(at(f, 1.5), "Mass m") == 1 and a(1.5) == 1                      # twice the mass, half the acceleration
+    assert val(at(f, 2.5), "Time for the track") is None                       # still rolling
+    assert abs(val(at(f, 4), "Time for the track") - 2 ** 0.5) < 1e-9          # t = √(2 s / a), 1 m at 1 m/s²
+    half = at(f, 2.05 + 0.707)                                                 # half the time: a quarter of the way
+    assert half["grid"][3][1] > 100 and half["grid"][4][1] > 100 and half["grid"][5] == at(f, 0.5)["grid"][5]
+    assert at(f, 3.6)["grid"][5][1] > 200                                      # arrived at the right
+    assert 1.3 < at(f, 3.3)["plots"]["Cart speed m/s"] < 2 ** 0.5              # v = a t, up to √2 m/s
+    assert val(at(f, 5.5), "Mass m") == 0.5 and val(at(f, 6.5), "Mass m") == 0.5         # never below the empty cart
+    assert abs(val(at(f, 9), "Time for the track") - 1) < 1e-9                 # 2 m/s² again
+    # Twice the force, twice the acceleration (the knob adds 0.5 N a click).
+    f = run(one("newton2"), 2, script % 2)["frames"]
+    assert val(f[10], "Force F") == 2 and val(f[10], "Acceleration a = F/m") == 4
+    # No force, no motion (and nothing infinite on the page).
+    r = run(one("newton2"), 4, "function (t) { return {az: 1, knob: -9, presses: [0, 0, t > 1 ? 1 : 0]}; }")
+    assert r["bad"] == 0 and val(r["frames"][-1], "Acceleration a = F/m") == 0 and val(r["frames"][-1], "Time for the track") is None
+
+
+def test_oscillation_reads_the_period_of_a_bounce():
+    import math
+    bounce = "function (t) { return {az: 1 + %s * Math.sin(2 * Math.PI * t / %s), presses: [0, 0, 0]}; }"
+    f = run(one("oscillation"), 10, bounce % (0.3, 1))["frames"]               # 1 Hz
+    assert val(f[5], "Period T") == "waiting for a steady bounce…"
+    x = f[-1]
+    assert abs(val(x, "Period T") - 1) < 0.02 and abs(val(x, "Frequency f") - 1) < 0.02
+    assert abs(val(x, "Spring constant k = 4π²m/T²") - 4 * math.pi ** 2 * 0.15) < 0.3     # 5.9 N/m for 150 g
+    assert "Bounce acceleration g" in x["plots"] and abs(x["plots"]["Period s"] - 1) < 0.02
+    for period in (0.4, 0.77, 2.3):                     # not a whole number of frames
+        x = run(one("oscillation"), 14, bounce % (0.2, period))["frames"][-1]
+        assert abs(val(x, "Period T") - period) < 0.03, (period, val(x, "Period T"))
+    heavy = run(one("oscillation", mass_kg=0.6), 10, bounce % (0.3, 1))["frames"][-1]
+    assert abs(val(heavy, "Spring constant k = 4π²m/T²") / val(f[-1], "Spring constant k = 4π²m/T²") - 4) < 1e-6
+    # A jittery sensor does not add bounces: ±0.04 g of noise from frame to frame on a 0.2 g bounce.
+    noisy = "function (t) { return {az: 1 + 0.2 * Math.sin(2 * Math.PI * t / 1.07) + 0.04 * (Math.round(t * 30) % 2 * 2 - 1), presses: [0, 0, 0]}; }"
+    f = run(one("oscillation"), 14, noisy)["frames"]
+    assert all(abs(val(x, "Period T") - 1.07) < 0.03 for x in f if x["t"] > 5)
+    # Lying still, sensor noise, or a single knock is not a bounce.
+    for script in (STILL % (300, 0, 0),
+                   "function (t) { return {az: 1 + 0.02 * Math.sin(t * 40), presses: [0, 0, 0]}; }",
+                   "function (t) { return {az: t > 2 && t < 2.1 ? 2 : 1, presses: [0, 0, 0]}; }"):
+        f = run(one("oscillation"), 8, script)["frames"]
+        assert all(val(x, "Period T") == "waiting for a steady bounce…" for x in f)
+    # When the bouncing stops, so does the reading.
+    stops = "function (t) { return {az: 1 + (t < 6 ? 0.3 : 0) * Math.sin(2 * Math.PI * t), presses: [0, 0, 0]}; }"
+    f = run(one("oscillation"), 14, stops)["frames"]
+    assert abs(val(at(f, 5.9), "Period T") - 1) < 0.02 and val(f[-1], "Period T") == "waiting for a steady bounce…"
+
+
+def test_electromagnet_turns_current_and_core():
+    # 1 A from the start (5 clicks of 0.2 A); +10 turns at t = 1; 2 A at t = 2; the core goes in at t = 3 and out at t = 4.
+    script = """function (t) {
+      return {az: 1, knob: t > 2 ? 10 : 5, presses: [t > 1 ? 1 : 0, 0, t > 4 ? 2 : t > 3 ? 1 : 0]};
+    }"""
+    r = run(one("electromagnet"), 5, script)
+    f = r["frames"]
+    s = lambda t: val(at(f, t), "Strength")
+    clips = lambda t: val(at(f, t), "Paper clips picked up")
+    lit = lambda t: sum(1 for px in at(f, t)["grid"] if sum(px) > 0)
+    assert abs(s(0.5) - 20) < 1e-9 and val(at(f, 0.5), "Turns N") == 20 and val(at(f, 0.5), "Current I") == 1
+    assert abs(s(1.5) - 30) < 1e-9 and val(at(f, 1.5), "Turns N") == 30                  # more turns
+    assert abs(s(2.5) - 60) < 1e-9 and val(at(f, 2.5), "Current I") == 2                 # more current
+    assert abs(s(3.5) - 300) < 1e-9 and val(at(f, 3.5), "Iron core") == "in"             # the core: 5 times
+    assert abs(s(4.5) - 60) < 1e-9 and val(at(f, 4.5), "Iron core") == "out"
+    assert [clips(t) for t in (0.5, 1.5, 2.5, 3.5, 4.5)] == [1, 1, 3, 9, 3]              # one clip per 20, nine at most
+    assert [lit(t) for t in (0.5, 2.5, 3.5)] == [1, 3, 9]                                # a pixel per clip
+    assert at(f, 0.5)["vib"] < at(f, 1.5)["vib"] < at(f, 2.5)["vib"] < at(f, 3.5)["vib"] <= 1
+    assert abs(val(run(one("electromagnet", core_factor=20), 5, script)["frames"][105], "Strength") - 1200) < 1e-9
+    # Current and turns never go below zero.
+    off = "function (t) { return {az: 1, knob: -4, presses: [0, Math.floor(t), 0]}; }"
+    x = run(one("electromagnet"), 5, off)["frames"][-1]
+    assert val(x, "Current I") == 0 and val(x, "Turns N") == 0 and val(x, "Strength") == 0 and x["sum"] == 0 and x["vib"] == 0
+    x = run(one("electromagnet", start_turns=0), 1, STILL % (300, 10, 0))["frames"][-1]
+    assert val(x, "Strength") == 0 and val(x, "Paper clips picked up") == 0
+
+
+def test_specific_heat_oil_warms_twice_as_fast_as_water():
+    f = run(one("specific_heat"), 10, STILL % (300, 0, 0))["frames"]           # 100 W into 100 g of each
+    x = f[-1]
+    dw, do = val(x, "Water") - 20, val(x, "Oil") - 20
+    assert abs(dw - 100 * val(x, "Heating time") / (0.1 * 4200)) < 1e-6         # ΔT = P t / (m c)
+    assert abs(val(x, "Heating time") - 10) < 0.05 and abs(dw - 2.38) < 0.02
+    assert abs(do / dw - 4200 / 2000) < 1e-6                                    # 2.1 times
+    assert x["plots"]["Water °C"] == val(x, "Water") and x["plots"]["Oil °C"] == val(x, "Oil")
+    assert abs(val(x, "Heat given to each Q = Pt") - 1000) < 5
+    # Every pair: the temperature rise goes as 1 / c.
+    c = {"water": 4200, "oil": 2000, "sand": 800, "alcohol": 2400, "iron": 450, "copper": 390}
+    for name, other in (("sand", "iron"), ("alcohol", "copper")):
+        x = run(one("specific_heat", substance_a=name, substance_b=other), 3, STILL % (300, 0, 0))["frames"][-1]
+        assert abs((val(x, other.capitalize()) - 20) / (val(x, name.capitalize()) - 20) - c[name] / c[other]) < 1e-6
+    # The same substance twice still gives two readouts and two chart lines.
+    x = run(one("specific_heat", substance_b="water"), 3, STILL % (300, 0, 0))["frames"][-1]
+    assert val(x, "Water A") == val(x, "Water B") > 20 and set(x["plots"]) == {"Water A °C", "Water B °C"}
+    # Left column = A, right column = B: the oil is further from blue.
+    x = f[-1]
+    assert x["grid"][0] == x["grid"][3] == x["grid"][6] and x["grid"][2] == x["grid"][5] == x["grid"][8]
+    assert x["grid"][2][1] > x["grid"][0][1] and sum(x["grid"][1]) == 0
+
+
+def test_specific_heat_boiling_gate_and_reset():
+    r = run(one("specific_heat", power_w=2000, mass_g=10), 8, STILL % (300, 0, 0))       # 48 °C a second for water
+    f = r["frames"]
+    assert 20 < val(at(f, 1), "Water") < 100
+    assert val(at(f, 3), "Water") == 100 and val(f[-1], "Water") == 100                  # it boils and gets no hotter
+    assert any("Water boils" in m for m in r["msgs"])
+    assert 100 < val(at(f, 2), "Oil") < 300 and val(f[-1], "Oil") == 300                  # the display maximum
+    x = run(one("specific_heat", substance_a="alcohol", substance_b="iron", power_w=2000, mass_g=10), 8, STILL % (300, 0, 0))["frames"][-1]
+    assert val(x, "Alcohol") == 78 and val(x, "Iron") == 300
+    # Heating only while the gate is on; the temperatures hold when it goes off; the reset button starts again.
+    script = "function (t) { return {az: 1, presses: [t > 5 ? 2 : t > 2 ? 1 : 0, 0, t > 9 ? 1 : 0]}; }"
+    f = run(one("specific_heat", "toggle:1"), 10, script)["frames"]
+    water = lambda t: val(at(f, t), "Water")
+    assert water(1.9) == 20 and val(at(f, 1.9), "Heaters") == "off"
+    assert 20 < water(3) < water(4) < water(5.5) and val(at(f, 4), "Heaters") == "on"
+    assert water(6) == water(8) == water(8.9) and abs(water(8) - (20 + 3 * 100 / 420)) < 0.03
+    assert abs(val(at(f, 8), "Heating time") - 3) < 0.05
+    assert water(9.5) == 20 and val(at(f, 9.5), "Heating time") == 0
 
 
 def test_gates():
@@ -202,7 +584,7 @@ def test_normalize_drops_what_the_engine_cannot_run():
     assert flame["params"] == {"element": "none", "color1": "#ff3d00", "blow_out": True}
     assert force["gate"] == "pulse:2:1.5" and force["params"]["near_mm"] == 1000
     assert server.normalize_plan({"effects": [{"effect": "light", "gate": "hold:4", "params": []}]})["effects"][0]["gate"] == "always"
-    assert plan["reagents"] == [{"button": 1, "name": "x", "color": "#ffffff", "flame_color": ""}]
+    assert plan["reagents"] == [{"button": 1, "name": "x", "color": "#ffffff", "flame_color": "", "form": "liquid"}]
     assert plan["reactions"] == [{"needs": [1], "color": "#00ff00", "fx": "none", "note": "ok"}]
 
 
@@ -320,14 +702,14 @@ def test_page_script_starts_and_runs_every_preset():
 
 def test_page_drives_a_board_in_the_firmware_s_own_words():
     """What the page writes to the serial port must be what firmware/project.yaml parses."""
-    token = re.compile(r"^(p[0-9a-f]{54}|t\d+,\d+|m-?\d+|r[0-9a-f]{6}|b[12][0-9a-f]{6}|k[012])$")
+    token = re.compile(r"^(p[0-9a-f]{54}|t\d+,\d+|m-?\d+|r[0-9a-f]{6}|b[12][0-9a-f]{6}|d[0-9a-f]{6}\d\d\|[ -:<-{}~]*\|[ -:<-{}~]*\|[ -:<-{}~]*)$")
     c, pump, load = _page()
     c.eval("fire('connect', 'click')")
     pump()
     assert c.eval("els.boardState.textContent") == "Board connected"
 
-    def step(tone_a=30, pole=0, dist=300, presses=(0, 0, 0)):
-        value = [dist, 0, 0, 1, 0, 0, 0, 7, 0, *presses, 150, tone_a, 30, pole]
+    def step(dist=300, presses=(0, 0, 0)):
+        value = [dist, 0, 0, 1, 0, 0, 0, 7, 0, *presses, 0]
         line = {"type": "event", "payload": {"event_type": "sensor", "key": "s", "value": value}}
         c.eval("feed(%s)" % json.dumps(json.dumps(line) + "\n"))
         pump()
@@ -344,18 +726,14 @@ def test_page_drives_a_board_in_the_firmware_s_own_words():
                 toks.append(tok)
         return toks
 
-    # Two boards: the page makes this one a pole, then buzzes it as the other tone grows.
+    # Two boards: the other board comes nearer, this one buzzes harder; the screen shows the force.
     load("magnet")
-    for _ in range(60):
-        step(tone_a=30, pole=2)                       # quiet room
-    quiet = sent()
-    assert "k2" in quiet and not any(t.startswith("t") for t in quiet)   # a pole's speaker is left alone
-    assert not any(t.startswith("m") and t != "m0" for t in quiet)       # nothing near: no buzz
-    c.eval("SENT = []")
     for i in range(60):
-        step(tone_a=30 + i * 40, pole=2)              # the other board comes closer
-    near = [int(t[1:]) for t in sent() if t.startswith("m")]
+        step(dist=600 - i * 9)
+    toks = sent()
+    near = [int(t[1:]) for t in toks if t.startswith("m")]
     assert near and max(near) > 200 and min(near) >= 0 and near == sorted(near)      # spins faster and faster, one way
+    assert any(t.startswith("d") and "Distance" in t for t in toks)                    # the small screen is driven
 
     # One board and a flame test: pixels, button lights, crackle; the pole is switched off.
     c.eval("SENT = []")
@@ -363,7 +741,7 @@ def test_page_drives_a_board_in_the_firmware_s_own_words():
     for i in range(40):
         step(presses=(1 if i > 10 else 0, 0, 0))      # button 1 on the board: sodium
     flame = sent()
-    assert "k0" in flame and any(t.startswith("p") for t in flame) and any(t.startswith("b1") for t in flame)
+    assert any(t.startswith("p") for t in flame) and any(t.startswith("b1") for t in flame)
     last = [t for t in flame if t.startswith("p")][-1][1:]
     rgb = [[int(last[i + j:i + j + 2], 16) for j in (0, 2, 4)] for i in range(0, 54, 6)]
     assert all(r > g > b for r, g, b in rgb)          # sodium: yellow-orange in every pixel

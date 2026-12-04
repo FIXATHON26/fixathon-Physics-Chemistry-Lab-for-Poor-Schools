@@ -1,4 +1,4 @@
-/* The page: voice in, plan from the server, engine tick, board or simulator out. */
+/* The page: pick an experiment (or a teacher asks for a new one), engine tick, board or simulator out. */
 (function () {
   'use strict';
 
@@ -29,20 +29,19 @@
 
   // ------------------------------------------------------- simulated inputs
   // Index 0, 1 = buttons 1 and 2; index 2 = the knob's push, which is "button 3".
-  var sim = { knob: 0, down: [false, false, false], presses: [0, 0, 0], shakeUntil: 0, fallUntil: 0 };
+  var sim = { knob: 0, down: [false, false, false], presses: [0, 0, 0], shakeUntil: 0, fallUntil: 0, shaking: false, pouring: false };
   function press(i) { if (!sim.down[i]) { sim.down[i] = true; sim.presses[i]++; } audioInit(); }
   function release(i) { sim.down[i] = false; }
 
   function simInputs(now) {
-    var roll = +$('sRoll').value * Math.PI / 180, pitch = +$('sPitch').value * Math.PI / 180;
-    var ay = Math.sin(roll), ax = Math.sin(pitch), az = Math.sqrt(Math.max(0, 1 - ax * ax - ay * ay));
+    var roll = (sim.pouring ? 85 : +$('sRoll').value) * Math.PI / 180, pitch = +$('sPitch').value * Math.PI / 180;
+    var ay = Math.sin(roll), ax = Math.sin(pitch) * Math.cos(roll), az = Math.cos(roll) * Math.cos(pitch);
     var gx = 0, gz = +$('sSpin').value;
     if ($('doSwing').checked) gx = 70 * Math.sin(2 * Math.PI * now / 1.42);       // a 50 cm pendulum
     if (now < sim.fallUntil) { ax = 0; ay = 0; az = 0.03; }
-    else if (now < sim.shakeUntil) { ax += Math.random() * 2 - 1; az += 1.6; }
+    else if (sim.shaking || now < sim.shakeUntil) { ax += Math.random() * 2 - 1; az += 1.6; }
     var d = +$('sDist').value;
-    return { dist: d >= 1500 ? null : d, ax: ax, ay: ay, az: az, gx: gx, gy: 0, gz: gz,
-             beacon: 30 + +$('sBeacon').value * 20 };
+    return { dist: d >= 1500 ? null : d, ax: ax, ay: ay, az: az, gx: gx, gy: 0, gz: gz };
   }
 
   // --------------------------------------------------------------- board
@@ -55,7 +54,7 @@
     $('boardState').className = 'pill' + (board.connected ? ' on' : '');
     $('connect').textContent = board.connected ? 'Disconnect board' : 'Connect board';
     $('sensorMode').textContent = board.connected ? '(from the board)' : '(simulated: drag the sliders)';
-    ['sDist', 'sRoll', 'sPitch', 'sSpin', 'sMic', 'sBeacon'].forEach(function (id) {
+    ['sDist', 'sRoll', 'sPitch', 'sSpin'].forEach(function (id) {
       $(id).parentNode.classList.toggle('live', board.connected);
     });
   }
@@ -124,12 +123,26 @@
         board.warned = true;
         notice('The board does not know the lab commands (' + (p.error || '') + '). Flash the firmware first: atech upload firmware.');
       }
-    } else if (m.type === 'event' && p.key === 's' && Array.isArray(p.value) && p.value.length >= 16) {
+    } else if (m.type === 'event' && p.key === 's' && Array.isArray(p.value) && p.value.length >= 12) {
       var v = p.value, first = !board.last;
       board.last = { dist: v[0], ax: v[1], ay: v[2], az: v[3], gx: v[4], gy: v[5], gz: v[6], knob: v[7],
-                     mask: v[8], presses: [v[9], v[10], v[11]], rms: v[12], toneA: v[13], toneB: v[14], pole: v[15] };
+                     mask: v[8], presses: [v[9], v[10], v[11]] };
       if (first) board.knob0 = v[7];
     }
+  }
+
+  // Text for the board's screen: its font is plain ASCII, and ; and | are the wire's separators.
+  var PLAIN = { '₀': '0', '₁': '1', '₂': '2', '₃': '3', '₄': '4', '₅': '5', '₆': '6', '₇': '7', '₈': '8', '₉': '9',
+                '²': '2', '³': '3', '°': ' deg', '→': '->', '×': 'x', '÷': '/', '−': '-', '–': '-', '—': '-', '…': '...',
+                'μ': 'u', 'θ': 'angle', 'λ': 'wavelength', 'ω': 'w', 'ρ': 'rho', 'π': 'pi', 'Ω': 'ohm', 'Δ': 'd', '½': '1/2',
+                '↑': '', '⁺': '+', '⁻': '-', '’': "'" };
+  function plain(text, max) {
+    var out = '';
+    String(text == null ? '' : text).split('').forEach(function (ch) {
+      if (PLAIN[ch] != null) out += PLAIN[ch];
+      else if (ch >= ' ' && ch <= '~' && ch !== ';' && ch !== '|' && ch !== '"' && ch !== '\\') out += ch;
+    });
+    return out.slice(0, max);
   }
 
   function sendLine(value) {
@@ -153,14 +166,7 @@
     else if (O.vib > 0.03) m = Math.round(90 + 165 * O.vib);   // an off-centre weight on the shaft turns spin into buzz
     if (m !== s.m) { tok.push('m' + m); s.m = m; }
 
-    // A plan that senses another board makes this one pole B: it hums 3750 Hz and listens
-    // for pole A's 3000 Hz, the mode a second board enters first. Its speaker is then busy.
-    var pole = O.beacon ? 2 : 0;
-    if (pole !== s.k) { tok.push('k' + pole); s.k = pole; s.tone = 0; }
-
-    if (pole) {
-      /* no tones: the speaker is humming */
-    } else if (O.beeps.length) {
+    if (O.beeps.length) {
       tok.push('t' + Math.round(O.beeps[0].f) + ',' + Math.round(O.beeps[0].ms)); s.tone = -1; s.toneAt = now;
     } else if (O.tone) {
       var f = Math.round(O.tone.f);
@@ -176,6 +182,12 @@
     for (i = 0; i < 2; i++) {
       var b = O.btn[i] ? hexOf(O.btn[i]) : '000000';
       if (b !== (s.btn || [])[i]) { tok.push('b' + (i + 1) + b); s.btn = s.btn || []; s.btn[i] = b; }
+    }
+    // The small screen: redrawing it takes the board a moment, so at most four times a second.
+    if (O.lcd && now - (s.lcdAt || 0) > 0.25) {
+      var L = O.lcd, d = 'd' + hexOf(L.color) + ('0' + Math.round(clamp(L.level, 0, 1) * 99)).slice(-2) +
+              '|' + plain(L.title, 20) + '|' + plain(L.big, 10) + '|' + plain(L.note, 20);
+      if (d !== s.lcd) { tok.push(d); s.lcd = d; s.lcdAt = now; }
     }
     if (tok.length) sendLine(tok.join(';'));
   }
@@ -194,7 +206,7 @@
       o.type = 'sine'; g.gain.value = 0; o.connect(g); g.connect(audio.master); o.start();
       return { o: o, g: g };
     }
-    audio.v1 = voice(); audio.v2 = voice(); audio.v3 = voice();
+    audio.v1 = voice(); audio.v2 = voice();
     var buf = ctx.createBuffer(1, ctx.sampleRate * 2, ctx.sampleRate), data = buf.getChannelData(0);
     for (var i = 0; i < data.length; i++) data[i] = Math.random() * 2 - 1;
     var src = ctx.createBufferSource(), lp = ctx.createBiquadFilter();
@@ -219,9 +231,6 @@
       if (tone) v.o.frequency.setTargetAtTime(clamp(tone.f, 30, 8000), t, 0.015);
     }
     set(audio.v1, O.tone); set(audio.v2, O.tone2);
-    // The laptop standing in for a second board: pole A's tone, quiet.
-    audio.v3.o.frequency.value = 3000;
-    audio.v3.g.gain.setTargetAtTime($('emitBeacon').checked ? 0.06 : 0, t, 0.05);
     audio.ng.gain.setTargetAtTime(on ? O.noise * 0.9 : 0, t, 0.03);
     if (!on) return;
     for (i = 0; i < O.beeps.length; i++) blip(O.beeps[i].f, O.beeps[i].ms, 0.3);
@@ -263,14 +272,11 @@
       r.knob = L.knob - board.knob0 + sim.knob;
       r.down = sim.down.map(function (d, i) { return d || !!(L.mask & (1 << i)); });
       r.presses = sim.presses.map(function (n, i) { return n + L.presses[i]; });
-      r.mic = clamp(L.rms / 3000, 0, 1);              // rough: speech at arm's length is about half scale
-      // Listen for the pole this board is not: its own tone is always loud.
-      r.beacon = L.pole === 1 ? L.toneB : L.pole === 2 ? L.toneA : Math.max(L.toneA, L.toneB);
     } else {
       r = simInputs(now);
       r.knob = sim.knob; r.down = sim.down.slice(); r.presses = sim.presses.slice();
-      r.mic = micOn ? micLevel : +$('sMic').value / 100;
     }
+    r.mic = micOn ? micLevel : +$('sMic').value / 100;   // the board has no microphone: the laptop listens
     return r;
   }
 
@@ -295,8 +301,17 @@
     $('grid').style.transform = j ? 'translate(' + ((Math.random() * 2 - 1) * j).toFixed(1) + 'px,' + ((Math.random() * 2 - 1) * j).toFixed(1) + 'px)' : '';
     $('banner').textContent = O.msg || (O.errors.length ? 'Effect error: ' + O.errors[0] : '');
 
-    $('beakerWrap').hidden = !O.beaker;
-    if (O.beaker) $('beaker').style.backgroundColor = 'rgb(' + O.beaker.map(Math.round).join(',') + ')';
+    if (window.LabScenes) {                             // the whole experiment
+      var cv = $('scene');
+      window.LabScenes.draw(cv.getContext('2d'), cv.width, cv.height, O, now);
+    }
+    if (O.lcd) {                                        // the board's small screen
+      $('lcdFill').style.height = Math.round(O.lcd.level * 100) + '%';
+      $('lcdFill').style.background = screenColor(O.lcd.color);
+      $('lcd1').textContent = plain(O.lcd.title, 20);
+      $('lcd2').textContent = plain(O.lcd.big, 10);
+      $('lcd3').textContent = plain(O.lcd.note, 20);
+    }
 
     var spinning = Math.abs(O.spin) > 0.02, mv = spinning ? Math.abs(O.spin) : O.vib;
     $('motorBar').style.width = Math.round(mv * 100) + '%';
@@ -330,12 +345,11 @@
     $('oPitch').textContent = I.pitch.toFixed(0) + '°';
     $('oSpin').textContent = I.gyro.toFixed(0) + ' °/s';
     $('oMic').textContent = Math.round(I.mic * 100) + ' %';
-    $('oBeacon').textContent = Math.round(I.beacon * 100) + ' %';
     if (board.connected && board.last) {                // sliders follow the real sensors
       $('sDist').value = I.dist == null ? 1500 : I.dist;
       $('sRoll').value = I.roll; $('sPitch').value = I.pitch; $('sSpin').value = I.gyro;
-      $('sMic').value = Math.round(I.mic * 100); $('sBeacon').value = Math.round(I.beacon * 100);
-    } else if (micOn) $('sMic').value = Math.round(I.mic * 100);
+    }
+    if (micOn) $('sMic').value = Math.round(I.mic * 100);
 
     chart.n++;
     if (chart.n % 3 === 0) {                            // 10 points a second
@@ -381,7 +395,7 @@
 
   // ---------------------------------------------------------------- plan
   var CONTROL = { button1: 'Button 1', button2: 'Button 2', button3: 'Knob press', knob: 'Knob turn',
-                  distance: 'Distance', beacon: 'The other board', tilt: 'Tilt', shake: 'Shake', mic: 'Sound' };
+                  distance: 'Distance', tilt: 'Tilt', shake: 'Shake', mic: 'Sound' };
   var SUBJECT = { physics: 'Physics', chemistry: 'Chemistry', both: 'Physics + chemistry' };
   var SOURCE = { claude: 'Planned by Claude', offline: 'Built-in (Claude not connected)', preset: 'Built-in' };
 
@@ -430,9 +444,9 @@
       });
       box.appendChild(dl);
     }
-    list(box, 'In class', p.steps, true);
+    list(box, 'Do it', p.steps, true);
     if (p.explanation) { box.appendChild(el('h3', null, 'The science')); box.appendChild(el('p', null, p.explanation)); }
-    list(box, 'Discuss', p.questions, false);
+    list(box, 'Think about it', p.questions, false);
 
     var det = el('details');
     det.appendChild(el('summary', null, 'Technical: effects in use'));
@@ -464,7 +478,7 @@
     if (board.last) board.knob0 = board.last.knob;
     chart.series = {}; chart.order = []; readKey = ''; $('reads').textContent = '';
     renderPlan(p, source);
-    if (planUsesMic(p) && !micOn && !board.connected) { $('useMic').checked = true; micStart(); }
+    if (planUsesMic(p) && !micOn) { $('useMic').checked = true; micStart(); }
     if ($('speak').checked && p.spoken_reply && window.speechSynthesis) {
       var u = new SpeechSynthesisUtterance(p.spoken_reply);
       u.lang = $('lang').value;
@@ -510,7 +524,7 @@
   function setListening(on) {
     listening = on;
     $('mic').setAttribute('aria-pressed', on ? 'true' : 'false');
-    $('micLabel').textContent = on ? 'Listening… press again when done' : 'Press and say your experiment';
+    $('micLabel').textContent = on ? 'Listening… press again when done' : 'Press and say it';
   }
 
   function toggleListen() {
@@ -558,6 +572,10 @@
     $('kup').addEventListener('click', function () { sim.knob++; audioInit(); });
     $('kdown').addEventListener('click', function () { sim.knob--; audioInit(); });
     $('doShake').addEventListener('click', function () { sim.shakeUntil = performance.now() / 1000 + 0.25; });
+    $('doShake').addEventListener('pointerdown', function () { sim.shaking = true; });
+    ['pointerup', 'pointerleave', 'pointercancel'].forEach(function (ev) {
+      $('doShake').addEventListener(ev, function () { sim.shaking = false; });
+    });
     $('doFall').addEventListener('click', function () { sim.fallUntil = performance.now() / 1000 + 0.3; });
     $('useMic').addEventListener('change', function () { if (this.checked) micStart(); else micStop(); });
     $('empty').addEventListener('click', function () { eng.resetLab(); });
@@ -578,22 +596,41 @@
       if (e.key in KEYS) { e.preventDefault(); if (!e.repeat) press(KEYS[e.key]); }
       else if (e.key === 'ArrowRight') { e.preventDefault(); sim.knob++; }
       else if (e.key === 'ArrowLeft') { e.preventDefault(); sim.knob--; }
+      else if (e.key === 's' || e.key === 'S') sim.shaking = true;
+      else if (e.key === 'p' || e.key === 'P') sim.pouring = true;
     });
-    document.addEventListener('keyup', function (e) { if (e.key in KEYS) release(KEYS[e.key]); });
+    document.addEventListener('keyup', function (e) {
+      if (e.key in KEYS) release(KEYS[e.key]);
+      else if (e.key === 's' || e.key === 'S') sim.shaking = false;
+      else if (e.key === 'p' || e.key === 'P') sim.pouring = false;
+    });
 
     if (!SR) $('micLabel').textContent = 'No voice in this browser: type instead';
+    function showSubject(subject) {
+      $('chips').className = 'library only-' + subject;
+      $('tabPhysics').setAttribute('aria-pressed', subject === 'physics' ? 'true' : 'false');
+      $('tabChemistry').setAttribute('aria-pressed', subject === 'chemistry' ? 'true' : 'false');
+    }
+    $('tabPhysics').addEventListener('click', function () { showSubject('physics'); });
+    $('tabChemistry').addEventListener('click', function () { showSubject('chemistry'); });
     setBoardUi();
 
     var catalog = { effects: [] };
     try {
       var data = await (await fetch('/api/catalog')).json();
       catalog = data.catalog;
+      var count = { physics: 0, chemistry: 0 };
       data.presets.forEach(function (p) {
-        var b = el('button', p.subject, p.title);
+        var b = el('button', p.subject);
         b.type = 'button';
+        b.appendChild(el('b', null, p.title));
+        if (p.hands) b.appendChild(el('small', null, p.hands));   // what your hands do
         b.addEventListener('click', function () { loadPreset(p.id); });
         $('chips').appendChild(b);
+        count[p.subject] = (count[p.subject] || 0) + 1;
       });
+      $('tabPhysics').textContent = 'Physics (' + count.physics + ')';
+      $('tabChemistry').textContent = 'Chemistry (' + count.chemistry + ')';
     } catch (e) { notice('Could not read the effect catalogue. Is the server running?'); }
     eng = window.LabEngine.create(catalog);
     setInterval(frame, 33);
