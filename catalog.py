@@ -352,7 +352,8 @@ EFFECTS = [
        "virtual, inverted or upright, enlarged or reduced; the page draws the rays. With a screen (screen_cm > 0, "
        "measured from the candle) the student slides the lens to focus: the image on the screen is blurred unless "
        "v = screen - u, and the board beeps and buzzes when it is sharp. There are two sharp places (one enlarged, "
-       "one reduced) if the screen is at least 4f away, none if it is nearer. Without a screen the grid draws the "
+       "one reduced) if the screen is farther than 4f, one (u = v = 2f, the same size) at 4f, none if it is nearer; "
+       "the beep sounds once for each visit to a sharp place. Without a screen the grid draws the "
        "image: more pixels = larger, warm = real and inverted, blue = virtual and upright; it beeps at u = 2f.",
        "the object distance is real, the image is computed",
        u_source=E(["distance", "knob"], "distance", "knob = 1 cm per click from start_cm"),
