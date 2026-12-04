@@ -9,7 +9,7 @@ from __future__ import annotations
 
 
 def _plan(id, keys, title, subject, summary, honesty, setup, controls, effects, steps, explanation,
-          questions, spoken, reagents=(), reactions=()):
+          questions, spoken, reagents=(), reactions=(), pitfalls=()):
     return {
         "id": id, "keys": keys, "title": title, "subject": subject, "summary": summary,
         "honesty": honesty, "setup": setup,
@@ -18,7 +18,8 @@ def _plan(id, keys, title, subject, summary, honesty, setup, controls, effects, 
                      for r in reagents],
         "reactions": [dict(zip(("needs", "color", "fx", "note"), r)) for r in reactions],
         "effects": [{"effect": e, "gate": g, "params": p, "why": w} for e, g, p, w in effects],
-        "steps": steps, "explanation": explanation, "questions": questions, "spoken_reply": spoken,
+        "steps": steps, "explanation": explanation, "questions": questions, "pitfalls": list(pitfalls),
+        "spoken_reply": spoken,
     }
 
 
@@ -118,6 +119,11 @@ PRESETS = [
          "If the base were twice as concentrated, at what volume would the endpoint be?",
          "Why must you swirl after every drop near the end?"],
         "The titration is ready. Tip the board to open the burette, and shake it to swirl the flask.",
+        pitfalls=[
+            "Pink that vanishes after a swirl is not the endpoint. A drop makes a pink cloud where it lands; the endpoint is the first drop whose pink stays after you swirl. If you stop at the first flash of pink, your volume reads too low.",
+            "Tipping too far near the end. A stream adds many drops at once, and the whole jump in pH is less than one drop wide. When the volume is close to what you predicted, go back to just past level and one drop at a time; if the pink suddenly stays and deepens, you overshot.",
+            "Not holding the board level at the start. The tap opens as soon as the board tips, so volume is added before you mean to. Lay it level before you start and tip it on purpose.",
+        ],
     ),
     _plan(
         "indicator", ["indicator", "phenolphthalein", "litmus", "acid", "base", "alkali",
@@ -669,6 +675,11 @@ PRESETS = [
          "Where does the energy of the current come from?",
          "How would you get more current from the same magnet?"],
         "Induction is ready. Point the board at a book and push it in and pull it out.",
+        pitfalls=[
+            "Something other than the book is in front of the distance sensor. The sensor reports the nearest thing in its view, so a hand, a leg or the table edge gives a wrong distance. You can spot it when the distance on the page does not change smoothly as you move the board; clear the line and push straight at the book.",
+            "Expecting current from a magnet that is held still, or moved very slowly. The current follows how fast the flux changes, so a held magnet gives none and a slow push gives a small one. If the current graph is flat, look at the flux graph: if that is flat too, the magnet is not moving.",
+            "Starting too far away. Far from the coil the flux hardly changes as the magnet moves, so the current and the buzz in your hand are tiny, and it can look as if the experiment does not work. Start near the book and compare near and far on purpose.",
+        ],
     ),
     _plan(
         "generator", ["alternating current", "ac generator", "alternator", "交流电", "交流发电机", "交流"],
@@ -738,6 +749,11 @@ PRESETS = [
          "What happens if the screen is closer than 4f (40 cm)?",
          "Which position does your eye use, and which a projector?"],
         "The lens is ready. Slide the board between the wall and the screen until it beeps.",
+        pitfalls=[
+            "Sliding the lens too fast. The image is sharp only over a short stretch, so a quick slide passes through both sharp places and you miss the beep. Move a few millimetres at a time and listen.",
+            "Measuring the wrong distance. The sensor must see only the wall (the candle): a leg or a hand in front of it gives a wrong u, and the image distance then does not add up to the screen distance. Check that u + v equals the screen distance at each sharp place.",
+            "Looking for a sharp image inside the focal length, or with the screen too near. There the rays never meet on the screen, so it stays blurred and the board stays silent however you slide: that is the physics, not a fault.",
+        ],
     ),
     _plan(
         "refraction", ["refraction", "refract", "reflection", "reflect", "snell", "mirror", "折射", "反射", "全反射"],
