@@ -393,7 +393,7 @@
     }
     st.ph = clamp(st.ph, 0, 14);
     var c = indicatorColor(p.indicator, st.ph);
-    O.fill(c, 1); O.beaker = c;
+    O.fill(c, 1);
     O.read('pH', st.ph, '', 1);
     O.read('Solution is', st.ph < 6.5 ? 'acidic' : st.ph > 7.5 ? 'basic' : 'neutral');
     O.plot('pH', st.ph);
@@ -414,7 +414,7 @@
     ph = clamp(ph, 0, 14);
     var veq = nA / p.titrant_molar;
     var c = indicatorColor(p.indicator, ph);
-    O.fill(c, 1); O.beaker = c;
+    O.fill(c, 1);
     if (!st.done && v >= veq) {
       st.done = true; O.beep(880, 150); O.beep(1320, 200);
       F.say('Endpoint reached at ' + v.toFixed(1) + ' mL', 6);
@@ -485,7 +485,7 @@
       O.beep(990, 120); F.say('Sudden colour change!', 3);
     }
     var c = mix(a, b, k);
-    O.fill(c, 1); O.beaker = c;
+    O.fill(c, 1);
     if (F.g.on) O.read('Reaction time', F.g.since, 's', 1);
   };
 
@@ -493,7 +493,7 @@
     var p = F.p, O = F.O, T = tempFrom(F, 'knob', 25, 5);
     var k = clamp((T - p.t_low) / ((p.t_high - p.t_low) || 1), 0, 1);
     var c = mix(hex(p.color_cold), hex(p.color_hot), k);
-    O.fill(c, 1); O.beaker = c;
+    O.fill(c, 1);
     O.read('Temperature', T, '°C', 0);
     O.read('Equilibrium position', k * 100, '% toward the endothermic side', 0);
   };

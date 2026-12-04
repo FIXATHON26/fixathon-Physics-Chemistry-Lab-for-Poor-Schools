@@ -5,3 +5,5 @@ uvicorn>=0.30
 atech>=1.0.0a16
 # Tests only: runs the page's JavaScript without a browser
 quickjs>=1.19
+# Rendering a scene to a PNG without a browser: tools/preview.py
+pillow>=11
