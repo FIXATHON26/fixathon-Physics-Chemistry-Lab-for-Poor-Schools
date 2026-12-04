@@ -5,9 +5,12 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import re
+import shutil
 import sys
+import tempfile
 from pathlib import Path
 
 import quickjs
@@ -1433,6 +1436,138 @@ def test_page_make_panel_designs_then_makes():
     assert c.eval("els.planBody.children.length") > 3                 # it runs on the bench
     c.eval("fire('toBench', 'click')")
     assert c.eval("els.workshop.hidden") is True
+
+
+# ------------------------------------------------------------------ offline (service worker)
+
+def _sw() -> str:
+    return asyncio.run(server.api_sw(None)).body.decode()
+
+
+def _precache(sw: str) -> list[str]:
+    return json.loads(re.search(r"^const PRECACHE = (\[.*\]);$", sw, re.M).group(1))
+
+
+def _version(sw: str) -> str:
+    return re.search(r"^const VERSION = (.*);$", sw, re.M).group(1)
+
+
+def test_sw_precache_lists_every_web_file_and_every_api_read_the_page_makes():
+    listed = set(_precache(_sw()))
+    files = {"/" + p.relative_to(LAB / "web").as_posix() for p in (LAB / "web").rglob("*") if p.is_file()}
+    assert files <= listed, sorted(files - listed)
+    assert {"/", "/api/catalog"} | {"/api/preset/" + p["id"] for p in presets.PRESETS} <= listed
+    assert '<script src="offline.js">' in (LAB / "web" / "index.html").read_text()
+
+
+def test_sw_version_follows_the_contents_of_what_it_caches():
+    with tempfile.TemporaryDirectory() as tmp:
+        web = Path(tmp) / "web"
+        shutil.copytree(LAB / "web", web)
+        shutil.copy(LAB / "sw.js", tmp)
+        real, server.HERE = server.HERE, Path(tmp)
+        try:
+            before = _sw()
+            assert _sw() == before                              # same files, same worker
+            (web / "style.css").write_text((web / "style.css").read_text() + "\n/* x */")
+            assert _version(_sw()) != _version(before)
+            (web / "new-file.js").write_text("1")
+            assert "/new-file.js" in _precache(_sw())           # a new file needs no list edit
+        finally:
+            server.HERE = real
+
+
+def test_sw_is_served_from_the_root_so_its_scope_covers_the_page():
+    r = asyncio.run(server.api_sw(None))
+    assert r.media_type == "text/javascript" and r.headers["cache-control"] == "no-cache"
+    paths = [getattr(x, "path", None) for x in server.app.routes]
+    assert "/sw.js" in paths and paths.index("/sw.js") < paths.index("")   # before the static mount
+
+
+# Runs the generated worker in a fake worker scope where the network is down.
+SW_HARNESS = """
+var LISTEN = {}, STORE = {}, SKIPPED = false;
+var self = {location: {href: 'http://lab/sw.js'}, addEventListener: function (t, f) { LISTEN[t] = f; },
+            clients: {claim: function () {}}, skipWaiting: function () { SKIPPED = true; }};
+function path(u) { return /^http:\\/\\/lab(\\/[^?]*)/.exec(u)[1]; }
+function URL(u) { this.pathname = path(u); }
+function Request(u) { this.url = 'http://lab' + u; this.method = 'GET'; }
+function Response(body, o) { this.body = body; this.status = (o && o.status) || 200; }
+var caches = {
+  open: function (n) { var c = STORE[n] = STORE[n] || {}; return Promise.resolve({
+    addAll: function (rs) { rs.forEach(function (r) { c[path(r.url)] = 'cached ' + path(r.url); }); return Promise.resolve(); },
+    match: function (r) { var v = c[path(r.url)]; return Promise.resolve(v === undefined ? undefined : new Response(v)); }}); },
+  keys: function () { return Promise.resolve(Object.keys(STORE)); },
+  delete: function (n) { delete STORE[n]; return Promise.resolve(true); }
+};
+function fetch() { return Promise.reject(new Error('offline')); }
+function ask(method, p) {
+  var out = {}, req = {method: method, url: 'http://lab' + p};
+  LISTEN.fetch({request: req, respondWith: function (x) { out.p = x; }});
+  return out.p ? Promise.resolve(out.p) : Promise.resolve(null);
+}
+"""
+
+
+def _settled(c: quickjs.Context, expr: str):
+    c.eval(f"RESULT = undefined; Promise.resolve({expr}).then(function (r) {{ RESULT = r; }})")
+    while c.execute_pending_job():
+        pass
+    return c.eval("RESULT")
+
+
+def test_sw_runs_the_page_with_no_network_and_says_when_the_internet_is_needed():
+    c = quickjs.Context()
+    c.eval(SW_HARNESS)
+    c.eval(_sw())
+    _settled(c, "new Promise(function (ok) { LISTEN.install({waitUntil: ok}); })")
+    first = presets.PRESETS[0]["id"]
+    for p in ("/app.js", "/", "/api/catalog", "/api/preset/" + first):
+        assert _settled(c, f"ask('GET', '{p}').then(function (r) {{ return r && r.body; }})") == "cached " + p
+    assert _settled(c, "ask('GET', '/elsewhere')") is None   # not ours: left to the browser
+    assert c.eval("SKIPPED") is False                         # installing never takes over a running lesson
+    # A teacher's request with no network: an error the Make panel shows, not a silent failure.
+    r = _settled(c, "ask('POST', '/api/make').then(function (r) { return r.status + ' ' + r.body; })")
+    assert r.startswith("503 ") and "internet" in json.loads(r[4:])["error"].lower()
+    c.eval("LISTEN.message({data: {type: 'SKIP_WAITING'}})")
+    assert c.eval("SKIPPED") is True
+
+
+# The page side: registers the worker, shows "ready offline", updates only on the button.
+OFFLINE_HARNESS = """
+var els = {}, REG = null, POSTED = [], CHANGE = null, RELOADED = 0;
+function mk() { return {hidden: true, textContent: '', className: '', _l: {}, addEventListener: function (t, f) { this._l[t] = f; }}; }
+var document = {getElementById: function (id) {
+  if (IDS.indexOf(id) < 0) throw new Error('index.html has no element #' + id);
+  return els[id] = els[id] || mk(); }};
+var worker = {state: 'installed', addEventListener: function () {}, postMessage: function (m) { POSTED.push(m.type); }};
+var navigator = {onLine: true, serviceWorker: {controller: {}, ready: Promise.resolve({}),
+  addEventListener: function (t, f) { CHANGE = f; },
+  register: function (url) { REG = {url: url, waiting: null, installing: null, _l: {}, update: function () {},
+    addEventListener: function (t, f) { this._l[t] = f; }}; return Promise.resolve(REG); }}};
+var window = {addEventListener: function () {}, location: {reload: function () { RELOADED++; }}};
+"""
+
+
+def test_page_shows_ready_offline_and_updates_only_when_the_teacher_presses_the_button():
+    ids = re.findall(r'id="([^"]+)"', (LAB / "web" / "index.html").read_text())
+    c = quickjs.Context()
+    c.eval("var IDS = " + json.dumps(ids))
+    c.eval(OFFLINE_HARNESS)
+    c.eval((LAB / "web" / "offline.js").read_text())
+    while c.execute_pending_job():
+        pass
+    assert c.eval("REG.url") == "/sw.js"
+    assert c.eval("els.offlineState.hidden") is False and "ready offline" in c.eval("els.offlineState.textContent").lower()
+    assert c.eval("els.offlineUpdate.hidden") is True
+    c.eval("REG.installing = worker; REG._l.updatefound()")   # a new version installed in the background
+    assert c.eval("els.offlineUpdate.hidden") is False
+    c.eval("CHANGE()")
+    assert c.eval("POSTED.length") == 0 and c.eval("RELOADED") == 0    # nothing happens by itself
+    c.eval("els.offlineUpdate._l.click()")
+    assert c.eval("POSTED.join()") == "SKIP_WAITING" and c.eval("RELOADED") == 0
+    c.eval("CHANGE()")                                        # the new worker has taken over
+    assert c.eval("RELOADED") == 1
 
 
 if __name__ == "__main__":

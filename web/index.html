@@ -11,6 +11,8 @@
   <h1>Hands-on Lab</h1>
   <p class="tag">Physics and chemistry experiments you do with your own hands, on one small board.</p>
   <div class="spacer"></div>
+  <span id="offlineState" class="pill" hidden></span>
+  <button id="offlineUpdate" type="button" hidden>Update: a new version is ready</button>
   <span id="boardState" class="pill">Simulator</span>
   <button id="connect" type="button">Connect board</button>
   <label class="check"><input id="soundOn" type="checkbox" checked> Laptop sound</label>
@@ -163,6 +165,7 @@
   </section>
 </main>
 
+<script src="offline.js"></script>
 <script src="engine.js"></script>
 <script src="scenes.js"></script>
 <script src="scenes-chem.js"></script>
