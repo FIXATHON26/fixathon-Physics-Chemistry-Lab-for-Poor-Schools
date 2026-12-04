@@ -92,14 +92,18 @@ EFFECTS = [
        start_ph=N(7, 0, 14, "pH at the start"),
        step=N(0.5, 0.1, 3, "pH change per knob click or button press")),
     fx("titration", "chemistry", "Titration",
-       "Strong acid / strong base titration with a real pH curve. Each knob click adds titrant; the colour turns "
-       "at the endpoint with a beep. Button 3 (knob press) starts again.",
-       "simulated",
+       "Strong acid / strong base titration with a real pH curve. The board is the burette: tilt it to open the "
+       "tap (a little = drop by drop, more = a stream); each knob click also adds a measured amount. Where the "
+       "titrant lands the indicator flashes its colour, and a shake (swirling the flask) mixes it away, until the "
+       "colour stays: the endpoint. A drop-by-drop view of the ions (H+ and OH- meeting to make water) is drawn "
+       "on the page. After the endpoint it says how close the student stopped. Button 3 (knob press) starts again.",
+       "the tilting and swirling are real, the chemistry is simulated",
        analyte=E(["acid", "base"], "acid", "what is in the flask"),
        analyte_ml=N(25, 1, 100, "volume in the flask, mL"),
        analyte_molar=N(0.1, 0.001, 2, "its concentration, mol/L"),
        titrant_molar=N(0.1, 0.001, 2, "titrant concentration, mol/L"),
        ml_per_click=N(1, 0.05, 5, "mL added per knob click"),
+       tilt_ml_per_s=N(1.5, 0, 10, "mL a second with the board tipped right over; 0 = knob only"),
        indicator=E(INDICATORS, "phenolphthalein", "indicator in the flask")),
     fx("thermo_reaction", "chemistry", "Exothermic / endothermic reaction",
        "While its gate is on, a simulated temperature rises (or falls) and relaxes back: colour goes blue to red, "
@@ -327,25 +331,35 @@ EFFECTS = [
        block_weight_n=N(5, 0.1, 100, "weight of the block in air"),
        liquid=E(["water", "salt_water", "oil", "alcohol"], "water", "what is in the tank")),
     fx("induction", "physics", "Electromagnetic induction (Faraday, Lenz)",
-       "The board is a magnet and the wall or a hand is a coil. Moving toward it drives a current one way (red), "
-       "moving away the other way (blue), holding still gives none; faster = larger. The knob adds turns to the "
-       "coil. Galvanometer readout, chart and tone.",
+       "The board is a bar magnet and the wall or a book is a coil. The page draws the field lines and counts "
+       "how many pass through the coil (the flux). Current flows only while that number changes: moving the "
+       "magnet in drives it one way, out the other way, holding still gives none, and the same motion near the "
+       "coil gives far more current than far away. The coil pushes back on the magnet (Lenz's law): the board "
+       "buzzes against the student's hand in both directions. The light ring chases round the way the current "
+       "goes. The knob adds turns; a button turns the magnet round. motion=spin turns it into a generator: "
+       "spinning the board gives alternating current.",
        "the motion is real, the current is simulated",
        motion=E(["distance", "spin", "shake"], "distance",
                 "distance = move toward and away (has a direction); spin = a generator turning; shake = any movement"),
        turns=N(100, 10, 1000, "coil turns at knob 0"),
        turns_per_click=N(50, 0, 500, "turns added per knob click"),
-       sensitivity=N(1, 0.1, 10, "current per unit of speed"),
+       flip_button=N(1, 0, 2, "button that turns the magnet round (N or S toward the coil); 0 = none"),
+       sensitivity=N(1, 0.1, 10, "scale of the current"),
        sound=B(True, "pitch follows the size of the current")),
     fx("lens", "physics", "Convex lens (image formation)",
        "The wall is a candle and the board is a convex lens, so the measured distance is the object distance u. "
        "Shows the image distance v from 1/u + 1/v = 1/f, the magnification, and whether the image is real or "
-       "virtual, inverted or upright, enlarged or reduced. The grid draws the image: more pixels = larger, "
-       "warm colour = real and inverted, blue = virtual and upright; it beeps at u = 2f.",
+       "virtual, inverted or upright, enlarged or reduced; the page draws the rays. With a screen (screen_cm > 0, "
+       "measured from the candle) the student slides the lens to focus: the image on the screen is blurred unless "
+       "v = screen - u, and the board beeps and buzzes when it is sharp. There are two sharp places (one enlarged, "
+       "one reduced) if the screen is at least 4f away, none if it is nearer. Without a screen the grid draws the "
+       "image: more pixels = larger, warm = real and inverted, blue = virtual and upright; it beeps at u = 2f.",
        "the object distance is real, the image is computed",
        u_source=E(["distance", "knob"], "distance", "knob = 1 cm per click from start_cm"),
        focal_cm=N(10, 2, 100, "focal length"),
-       start_cm=N(30, 1, 200, "object distance at knob 0 (u_source=knob)")),
+       start_cm=N(30, 1, 200, "object distance at knob 0 (u_source=knob)"),
+       screen_cm=N(0, 0, 400, "distance from the candle to the screen; 0 = no screen"),
+       aperture_cm=N(4, 1, 20, "width of the lens: a wider lens blurs more when out of focus")),
     fx("refraction", "physics", "Reflection and refraction of light",
        "Tilting the board sets the angle of incidence of a ray. Shows the angle of reflection or, by Snell's "
        "law, the angle of refraction in the medium. Coming out of the medium into air, the ray is totally "

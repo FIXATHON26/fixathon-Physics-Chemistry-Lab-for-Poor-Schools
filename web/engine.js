@@ -399,30 +399,77 @@
     O.plot('pH', st.ph);
   };
 
-  impl.titration = function (F) {
-    var p = F.p, st = F.st, I = F.I, O = F.O;
-    if (st.zero == null || I.press[3]) { st.zero = I.knob; st.done = false; st.max = 0; }
-    st.max = Math.max(st.max, I.knob - st.zero);      // a burette cannot take titrant back
-    var v = st.max * p.ml_per_click;                   // mL of titrant
+  // The board is the burette. Tilting opens the tap (a little: drop by drop; more: a stream),
+  // and each knob click adds a measured amount. Titrant lands in one spot, where the indicator
+  // flashes its colour until a swirl (a shake) mixes it in; near the endpoint that colour stays.
+  var DROP_ML = 0.05;                                 // one drop from a burette
+  function titrationPh(p, v) {
     var nA = p.analyte_molar * p.analyte_ml, nT = p.titrant_molar * v, total = p.analyte_ml + v;
-    var excess = (nA - nT) / total;                    // mmol/mL = mol/L of analyte left
-    var ph;
+    var excess = (nA - nT) / total, ph;               // mol/L of analyte left (negative: titrant in excess)
     if (Math.abs(excess) < 1e-7) ph = 7;
     else if (excess > 0) ph = -Math.log(excess) / Math.LN10;
     else ph = 14 + Math.log(-excess) / Math.LN10;
     if (p.analyte === 'base') ph = 14 - ph;
-    ph = clamp(ph, 0, 14);
-    var veq = nA / p.titrant_molar;
-    var c = indicatorColor(p.indicator, ph);
+    return clamp(ph, 0, 14);
+  }
+  impl.titration = function (F) {
+    var p = F.p, st = F.st, I = F.I, O = F.O;
+    if (st.zero == null || I.press[3]) {
+      st.zero = I.knob; st.max = 0; st.tilted = 0; st.drops = 0; st.dropAcc = 0; st.local = 0;
+      st.done = false; st.lastAdd = -1e9; st.judged = false; st.hist = [[0, titrationPh(p, 0)]];
+    }
+    // a swirl: hold the shake level for a moment, it passes through rest twice a cycle
+    st.swirl = Math.max(clamp((I.adev - 0.15) / 0.6, 0, 1), (st.swirl || 0) * Math.exp(-F.dt * 5));
+    var flow = 0, before = st.max * p.ml_per_click + st.tilted;
+    if (p.tilt_ml_per_s > 0 && st.swirl < 0.05) {
+      var k = clamp((I.tilt - 20) / 60, 0, 1);
+      flow = p.tilt_ml_per_s * k * k;                 // square: a slight tilt gives single drops
+      st.tilted += flow * F.dt;
+    }
+    st.max = Math.max(st.max, I.knob - st.zero);      // a burette cannot take titrant back
+    var v = st.max * p.ml_per_click + st.tilted, added = v - before;
+    if (added > 0) {
+      st.lastAdd = F.t;
+      st.dropAcc += added;
+      var n = Math.floor(st.dropAcc / DROP_ML);
+      if (n > 0) { st.dropAcc -= n * DROP_ML; st.drops += n; O.clicks += Math.min(n, 3); O.buzz(0.12); }
+      st.local = clamp(st.local + added / 0.4, 0, 1); // 0.4 mL makes a full coloured patch
+    }
+    // the patch fades on its own in a few seconds, at once with a swirl
+    st.local *= Math.exp(-F.dt * (0.35 + 4 * st.swirl));
+    var ph = titrationPh(p, v), veq = p.analyte_molar * p.analyte_ml / p.titrant_molar;
+    var bulk = indicatorColor(p.indicator, ph), spot = indicatorColor(p.indicator, p.analyte === 'acid' ? 12.5 : 1.5);
+    var c = mix(bulk, spot, st.local * 0.9);
     O.fill(c, 1);
+    if (added > 0) O.add(1, WHITE, 0.6);              // the drop falling in at the top
+    if (st.hist.length === 0 || v - st.hist[st.hist.length - 1][0] > 0.02) {
+      st.hist.push([v, ph]);
+      if (st.hist.length > 600) st.hist.splice(1, 1);
+    }
     if (!st.done && v >= veq) {
       st.done = true; O.beep(880, 150); O.beep(1320, 200);
-      F.say('Endpoint reached at ' + v.toFixed(1) + ' mL', 6);
+      F.say('Endpoint reached at ' + v.toFixed(2) + ' mL: the colour stays', 6);
     }
+    // stopped for 4 s after the endpoint: how close was it?
+    if (st.done && !st.judged && F.t - st.lastAdd > 4) {
+      st.judged = true;
+      var over = v - veq;
+      st.verdict = over <= 0.1 ? 'Excellent: stopped ' + over.toFixed(2) + ' mL past the equivalence point'
+        : over <= 1 ? 'Good: ' + over.toFixed(2) + ' mL past the equivalence point'
+        : 'Overshot by ' + over.toFixed(1) + ' mL: start again (knob press) and slow down near the end';
+      F.say(st.verdict, 10);
+    }
+    st.v = v; st.ph = ph; st.veq = veq; st.flow = flow;
+    var nA = p.analyte_molar * p.analyte_ml, nT = p.titrant_molar * v;      // mmol
+    st.ions = { left: Math.max(0, nA - nT) / nA, excess: Math.max(0, nT - nA) / nA, water: Math.min(nA, nT) / nA };
     O.read('Titrant added', v, 'mL', 2);
     O.read('pH', ph, '', 2);
     O.read('Expected endpoint', veq, 'mL', 1);
+    O.read('Tap', flow > 0.6 ? 'stream' : flow > 0.005 ? 'drop by drop' : 'closed');
+    if (st.verdict) O.read('Result', st.verdict);
     O.plot('pH', ph);
+    O.screen('Burette', v.toFixed(2) + 'mL', st.local > 0.3 && !st.done ? 'swirl to mix (shake)' : 'pH ' + ph.toFixed(1),
+             c, clamp(1 - v / 50, 0, 1));
   };
 
   impl.thermo_reaction = function (F) {
@@ -1041,40 +1088,99 @@
     O.plot('Balance reading N', reading);
   };
 
+  // The board is a bar magnet; the coil is whatever the distance sensor sees. Flux through one
+  // turn of a coil of radius a, from a magnet d away on its axis, goes as a^3 / (d^2 + a^2)^(3/2)
+  // (1 when touching). Current = turns x the rate of change of flux: it needs a CHANGE.
+  var COIL_CM = 4;                                     // coil radius
+  var RING = [0, 1, 2, 5, 8, 7, 6, 3];                 // the grid's edge, clockwise
+  function fluxPerTurn(dcm) { var a2 = COIL_CM * COIL_CM; return Math.pow(a2 / (dcm * dcm + a2), 1.5); }
   impl.induction = function (F) {
-    var p = F.p, st = F.st, I = F.I, O = F.O, v;
+    var p = F.p, st = F.st, I = F.I, O = F.O, i;
     var turns = Math.max(0, p.turns + I.knob * p.turns_per_click);
+    if (st.pole == null) { st.pole = 1; st.ang = 0; st.chase = 0; st.hist = []; }
+    if (p.flip_button && I.press[p.flip_button]) {
+      st.pole = -st.pole;
+      F.say('Magnet turned round: ' + (st.pole > 0 ? 'N' : 'S') + ' pole toward the coil', 3);
+    }
+    var phi = 0, rate = 0, cur, speed = 0;           // flux per turn; its rate of change per second
     if (p.motion === 'distance') {
       // A reading that appears or jumps (a hand entering the beam) is not motion: sit out the smoothing.
       if (I.dist == null || st.d == null || Math.abs(I.dist - st.d) > 300) st.wait = F.t + 0.5;
       st.d = I.dist;
-      v = F.t < st.wait || Math.abs(I.dv) < 30 ? 0 : I.dv / 1000;      // m/s, + = approaching; under 3 cm/s is sensor noise
-    } else if (p.motion === 'spin') v = I.gyro < 3 ? 0 : I.gyro / 360; // turns a second
-    else {
+      var dcm = I.dist == null ? null : I.dist / 10;
+      if (dcm != null) phi = fluxPerTurn(dcm);
+      speed = F.t < st.wait || Math.abs(I.dv) < 30 || dcm == null ? 0 : I.dv / 10;   // cm/s, + = approaching
+      if (speed) {
+        var a2 = COIL_CM * COIL_CM;
+        rate = 3 * dcm * a2 * Math.sqrt(a2) / Math.pow(dcm * dcm + a2, 2.5) * speed;   // d(phi)/dt
+      }
+      cur = 10 * st.pole * turns * rate * p.sensitivity; // mA; + = the near face becomes the same pole: it repels
+    } else if (p.motion === 'spin') {
+      // A generator: the magnet turns beside the coil; the flux goes as cos(angle), the current as sin.
+      var w = I.gyro < 3 ? 0 : I.gyro;                  // deg/s, either way round
+      st.ang = (st.ang + w * F.dt) % 360;
+      var th = st.ang * Math.PI / 180;
+      phi = Math.cos(th);
+      rate = -Math.sin(th) * w * Math.PI / 180;
+      cur = -st.pole * turns * rate * 0.1 * p.sensitivity;
+      speed = w / 360;
+    } else {
       st.v = lerp(st.v || 0, I.adev, 0.3);
-      v = st.v < 0.03 ? 0 : st.v;                                      // g
+      speed = st.v < 0.03 ? 0 : st.v;
+      cur = turns * speed * p.sensitivity;              // no direction: just "how much"
     }
-    var cur = turns * v * p.sensitivity, k = clamp(Math.abs(cur) / 100, 0, 1);   // mA
-    var c = p.motion !== 'distance' ? [255, 200, 0] : cur >= 0 ? [255, 40, 40] : [40, 90, 255];
-    O.fill(c, cur === 0 ? 0 : 0.06 + 0.94 * k);
+    // Square root: the current spans a hundredfold between far and near, and both must be felt.
+    var k = clamp(Math.sqrt(Math.abs(cur) / 200), 0, 1);
+    // The light runs round the edge the way the current goes; red when the coil's near face is N.
+    var face = cur === 0 ? 0 : (cur > 0 ? st.pole : -st.pole);   // +1 N, -1 S
+    var col = p.motion === 'shake' ? [255, 200, 0] : face > 0 ? [255, 40, 40] : [40, 90, 255];
+    if (cur !== 0) {
+      st.chase += (cur > 0 ? 1 : -1) * F.dt * (1 + 10 * k);
+      var head = ((Math.floor(st.chase * 4) % 8) + 8) % 8;
+      for (i = 0; i < 8; i++) {
+        var behind = (cur > 0 ? head - i : i - head + 16) % 8;
+        O.add(RING[i], col, (0.1 + 0.9 * k) * Math.pow(0.45, (behind + 8) % 8));
+      }
+    }
+    O.add(4, st.pole > 0 ? [120, 0, 0] : [0, 20, 120], 0.6);   // the magnet's pole, always
+    if (k > 0.02) O.buzz(0.15 + 0.75 * k);              // Lenz: the coil pushes back, either way
     if (p.sound && k > 0.02) O.sing(200 + 600 * k, 0.15 + 0.3 * k);
+    st.turns = turns; st.phi = phi * turns; st.rate = rate * turns; st.cur = cur; st.face = face; st.speed = speed;
+    st.hist.push([F.t, st.phi, cur]);
+    while (st.hist.length && st.hist[0][0] < F.t - 8) st.hist.shift();
+    var faceTxt = face > 0 ? 'N' : face < 0 ? 'S' : 'none';
     O.read('Coil turns', turns, '', 0);
-    if (p.motion === 'distance') O.read('Approach speed', v * 100, 'cm/s', 0);
-    else if (p.motion === 'spin') O.read('Rotation', v, 'turns/s', 2);
-    else O.read('Shaking', v, 'g', 2);
+    O.read('Magnet pole toward the coil', st.pole > 0 ? 'N' : 'S');
+    if (p.motion === 'distance') {
+      O.read('Distance to the coil', I.dist == null ? 'out of range' : I.dist / 10, I.dist == null ? '' : 'cm', 1);
+      O.read('Approach speed', speed, 'cm/s', 0);
+    } else if (p.motion === 'spin') O.read('Rotation', speed, 'turns/s', 2);
+    else O.read('Shaking', speed, 'g', 2);
+    O.read('Flux through the coil', st.phi, 'units', 1);
     O.read('Induced current (simulated)', cur, 'mA', 1);
-    if (p.motion === 'distance') O.read('Motion', cur > 0 ? 'approaching' : cur < 0 ? 'moving away → current reverses' : 'still → no current');
+    if (p.motion === 'distance') {
+      O.read('Motion', cur > 0 ? 'approaching' : cur < 0 ? 'moving away → current reverses' : 'still → no current');
+      O.read("Coil's near face", faceTxt + (face === st.pole ? ': pushes the magnet away' : face ? ': pulls the magnet back' : ''));
+    }
+    if (p.motion !== 'shake') O.plot('Flux', st.phi);
     O.plot('Induced current mA', cur);
+    O.screen('Coil current', (cur > 0 ? '+' : '') + cur.toFixed(0) + 'mA',
+             p.motion !== 'distance' ? 'spin or shake the magnet'
+             : cur === 0 ? 'move the magnet' : face === st.pole ? 'coil pushes back' : 'coil pulls back',
+             col, k);
   };
 
   impl.lens = function (F) {
     var p = F.p, st = F.st, I = F.I, O = F.O, f = p.focal_cm, u, i;
+    st.u = st.v = st.m = null; st.sharp = 0; st.blur = null;
     if (p.u_source === 'knob') u = Math.max(1, p.start_cm + I.knob);
-    else if (I.dist == null) { O.read('Object distance u', 'out of range'); return; }
+    else if (I.dist == null) { O.read('Object distance u', 'out of range'); O.screen('Lens', '--', 'point at the candle'); return; }
     else u = I.dist / 10;
+    st.u = u;
+    var S = p.screen_cm;
     // At 2f, to within what a hand can hold (3 % of f), the image is the same size; reaching or passing it beeps.
     var side = Math.abs(u - 2 * f) < Math.max(0.05, 0.03 * f) ? 0 : u < 2 * f ? -1 : 1;
-    if (st.side != null && side !== st.side && (side === 0 || st.side !== 0) && !(F.t - st.beepT < 1)) {
+    if (!S && st.side != null && side !== st.side && (side === 0 || st.side !== 0) && !(F.t - st.beepT < 1)) {
       O.beep(880, 120); st.beepT = F.t;
     }
     st.side = side;
@@ -1083,15 +1189,54 @@
     if (Math.abs(u - f) < 0.05) {
       O.msg = 'u = f: no image, the rays leave parallel';
       O.read('Image', 'none (u = f)');
+      O.screen('No image', 'u = f', 'rays leave parallel');
       return;
     }
     var v = u * f / (u - f), m = Math.abs(v) / u, real = v > 0;        // 1/u + 1/v = 1/f; v < 0 = virtual
-    var n = clamp(m * 3, 0.5, 9), c = real ? [255, 150, 30] : [50, 110, 255];
-    for (i = 0; i < 9; i++) O.add(real ? BAR[8 - i] : BAR[i], c, clamp(n - i, 0, 1));   // inverted hangs from the top
+    st.v = v; st.m = m;
+    var kind = real ? 'real, inverted, ' + (side === 0 ? 'same size' : m > 1 ? 'enlarged' : 'reduced')
+      : 'virtual, upright, enlarged';
     O.read('Image distance v', v, real ? 'cm' : 'cm (virtual: on the candle\'s side)', 1);
     O.read('Magnification', m, '×', 2);
-    O.read('Image', real ? 'real, inverted, ' + (side === 0 ? 'same size' : m > 1 ? 'enlarged' : 'reduced')
-      : 'virtual, upright, enlarged');
+    O.read('Image', kind);
+    if (!S) {
+      var n = clamp(m * 3, 0.5, 9), c = real ? [255, 150, 30] : [50, 110, 255];
+      for (i = 0; i < 9; i++) O.add(real ? BAR[8 - i] : BAR[i], c, clamp(n - i, 0, 1));   // inverted hangs from the top
+      O.screen('Image', 'x' + m.toFixed(2), kind.slice(0, 20), c, clamp(m / 3, 0, 1));
+      return;
+    }
+    // With a screen: light from one point of the candle spreads over a circle on the screen
+    // unless the screen is where the image forms. Blur circle = aperture x |gap| / v.
+    var lensToScreen = S - u, blur;
+    if (lensToScreen <= 0) blur = Infinity;                          // the lens is past the screen
+    else if (!real) blur = p.aperture_cm * (1 + lensToScreen / -v);  // diverging: never sharp
+    else blur = p.aperture_cm * Math.abs(lensToScreen - v) / v;
+    var sharp = isFinite(blur) ? clamp(1 - blur / 1.2, 0, 1) : 0;
+    st.blur = blur; st.sharp = sharp; st.screenGap = lensToScreen;
+    st.canFocus = S >= 4 * f;
+    if (st.canFocus) {                                               // the two sharp places: u + v = S
+      var r = Math.sqrt(S * S - 4 * S * f);
+      st.focusAt = [(S - r) / 2, (S + r) / 2];
+    } else st.focusAt = null;
+    var isSharp = sharp > 0.85;
+    if (isSharp && !st.wasSharp) { O.beep(1100, 90); st.sharpT = F.t; F.say('Sharp! ' + kind + ', ×' + m.toFixed(1), 4); }
+    st.wasSharp = isSharp;
+    if (isSharp && F.t - st.sharpT < 0.4) O.buzz(0.6);
+    // The grid is the screen: a sharp candle (flame and stem, upside down for a real image),
+    // or a dim smear when out of focus.
+    var flame = [255, 170, 40], stem = [230, 230, 220], b = 0.15 + 0.85 * sharp;
+    var stemAt = real ? 1 : 7, flameAt = real ? 7 : 1;               // inverted: the flame hangs at the bottom
+    O.fill(mix(flame, stem, 0.5), 0.2 * (1 - sharp));
+    O.add(stemAt, stem, b * sharp);
+    O.add(4, stem, b * sharp);
+    O.add(flameAt, flame, b);
+    O.read('Lens to screen', lensToScreen, 'cm', 1);
+    O.read('Image on the screen', isSharp ? 'sharp' : lensToScreen <= 0 ? 'none: the lens is past the screen'
+      : !real ? 'none: a virtual image cannot reach a screen' : 'blurred: move the lens');
+    if (!st.canFocus) O.msg = 'The screen is nearer than 4f: no lens position gives a sharp image';
+    O.plot('Sharpness %', sharp * 100);
+    O.screen(isSharp ? 'SHARP' : 'Blurred', isSharp ? 'x' + m.toFixed(1) : Math.round(sharp * 100) + '%',
+             isSharp ? kind.slice(0, 20) : 'move the lens', flame, sharp);
   };
 
   var MEDIA = {                                                        // name, refractive index, colour of the surface

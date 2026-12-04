@@ -183,6 +183,60 @@ def test_titration_endpoint():
     assert any("Endpoint" in m for m in r["msgs"])
 
 
+
+def test_titration_by_tilting_the_burette_drops_swirl_and_a_verdict():
+    import math
+    # Tip right over for 10 s (1.5 mL/s: 15 mL), swirl, then a slight tilt: drop by drop just past the endpoint.
+    script = """function (t) {
+      var a = %s, sh = %s;
+      a = a * Math.PI / 180;
+      return {ay: sh ? 0 : Math.sin(a), az: sh ? 1 + 1.2 * Math.sin(t * 40) : Math.cos(a), ax: sh ? Math.sin(t * 37) : 0,
+              knob: 0, presses: [0, 0, 0]};
+    }"""
+    tilt = "t < 10 ? 80 : t < 11 ? 0 : t < 39 ? 50 : 0"                 # 15 + 28 x 0.375 = 25.5 mL
+    r = run(one("titration"), 46, script % (tilt, "t > 10 && t < 11"))
+    f = r["frames"]
+    v = lambda t: val(at(f, t), "Titrant added")
+    assert abs(v(9.99) - 15) < 0.2                                     # full tilt: a stream of 1.5 mL/s
+    assert val(at(f, 5), "Tap") == "stream" and val(at(f, 20), "Tap") == "drop by drop"
+    slow = (v(30) - v(20)) / 10
+    assert 0.2 < slow < 0.5                                            # 50 degrees: (30/60)^2 x 1.5 = 0.375 mL/s
+    assert r["clicks"] > 100                                           # every drop clicks
+    assert any("Endpoint reached" in m for m in r["msgs"])
+    assert any(m.startswith(("Excellent", "Good", "Overshot")) for m in r["msgs"])
+    # Before the endpoint the patch where the drops land is pink, and a swirl clears it.
+    patchy = run(one("titration"), 4, script % ("t < 2 ? 60 : 0", "t > 2.5"))["frames"]
+    assert at(patchy, 1.9)["grid"][4][0] > at(patchy, 1.9)["grid"][4][1] + 40      # pink spot (phenolphthalein in base)
+    assert max(at(patchy, 3.9)["grid"][4]) - min(at(patchy, 3.9)["grid"][4]) < 30   # swirled: colourless again
+    # A burette cannot take titrant back, and the knob still adds measured amounts.
+    knob = "function (t) { return {az: 1, knob: t < 2 ? Math.floor(t * 5) : 0, presses: [0, 0, 0]}; }"
+    k = run(one("titration"), 3, knob)["frames"]
+    assert val(at(k, 2.9), "Titrant added") == 9
+
+
+def test_lens_with_a_screen_is_sharp_in_exactly_two_places():
+    # Screen 45 cm from the candle, f = 10 cm: sharp at u = 15 (x2) and u = 30 (x0.5).
+    sweep = "function (t) { return {az: 1, dist: 100 + 25 * t, presses: [0, 0, 0]}; }"        # 10 cm out to 42.5 cm
+    r = run(one("lens", screen_cm=45), 13, sweep)
+    f = r["frames"]
+    sharp = [x["t"] for x in f if val(x, "Image on the screen") == "sharp"]
+    us = sorted({round(10 + 2.5 * t) for t in sharp})
+    assert us and min(us) in (14, 15, 16) and max(us) in (29, 30, 31)
+    assert not [u for u in us if 17 < u < 28]                          # blurred in between
+    assert r["beeps"] == 2                                              # one beep for each sharp place
+    near, far = at(f, 2), at(f, 8)                                      # u = 15 and 30
+    assert abs(val(near, "Magnification") - 2) < 0.05 and abs(val(far, "Magnification") - 0.5) < 0.02
+    assert at(f, 2)["lcd"]["title"] == "SHARP" and at(f, 5)["lcd"]["title"] == "Blurred"
+    # Sharp: a bright flame pixel (bottom middle, inverted); blurred: only a dim smear.
+    assert max(near["grid"][7]) > 200 and max(max(px) for px in at(f, 5)["grid"]) < 120
+    # A screen nearer than 4f: nowhere is sharp, and the page says why.
+    close = run(one("lens", screen_cm=35), 13, sweep)
+    assert not [x for x in close["frames"] if val(x, "Image on the screen") == "sharp"]
+    assert any("4f" in m for m in close["msgs"])
+    # Inside f the image is virtual: it cannot be caught on a screen.
+    inside = run(one("lens", screen_cm=45), 1, STILL % (60, 0, 0))["frames"][-1]
+    assert "virtual" in val(inside, "Image on the screen")
+
 # ---- the ten physics simulations. Tilting the board by a degrees: ax = sin a, az = cos a.
 TILTED = "function (t) { return {ax: %s, az: %s, knob: 0, presses: [0, 0, 0]}; }"
 
@@ -256,29 +310,49 @@ def test_buoyancy_a_light_block_floats():
     assert not any("floats" in m for m in run(one("buoyancy"), 10, lower)["msgs"])
 
 
-def test_induction_follows_the_direction_and_speed_of_the_motion():
-    # Still, toward the coil at 10 cm/s, still, away at 10 cm/s, still.
+def _flux_rate(d_cm, speed_cm_s, a=4.0):
+    """d/dt of the flux through one turn, a^3 / (d^2 + a^2)^(3/2), approaching at speed."""
+    return 3 * d_cm * a ** 3 / (d_cm ** 2 + a ** 2) ** 2.5 * speed_cm_s
+
+
+EDGE = [0, 1, 2, 3, 5, 6, 7, 8]
+
+
+def test_induction_current_is_turns_times_the_change_of_flux():
+    # Still at 40 cm, toward the coil at 10 cm/s to 20 cm, still, away at 10 cm/s, still.
     move = """function (t) {
       var d = t < 2 ? 400 : t < 4 ? 400 - 100 * (t - 2) : t < 6 ? 200 : t < 8 ? 200 + 100 * (t - 6) : 400;
-      return {az: 1, dist: d, knob: %d, presses: [0, 0, 0]};
+      return {az: 1, dist: d, knob: %d, presses: [%s, 0, 0]};
     }"""
     cur = lambda f, t: val(at(f, t), "Induced current (simulated)")
-    f = run(one("induction"), 10, move % 0)["frames"]
-    assert cur(f, 1.5) == 0 and cur(f, 5.5) == 0 and cur(f, 9.5) == 0           # still: none
-    assert abs(cur(f, 3.5) - 10) < 0.5 and abs(cur(f, 7.5) + 10) < 0.5          # 100 turns × 0.1 m/s, one way then the other
+    f = run(one("induction"), 10, move % (0, "0"))["frames"]
+    assert cur(f, 1.5) == 0 and cur(f, 5.5) == 0 and cur(f, 9.5) == 0           # still: none, however near
+    d = 40 - 10 * 1.5                                                             # at t = 3.5 the magnet is 25 cm away
+    expect = 10 * 100 * _flux_rate(d, 10)                                         # 10 mA per (turn x flux/s)
+    assert abs(cur(f, 3.5) - expect) / expect < 0.15                              # turns x d(flux)/dt (speed is smoothed)
+    out = 10 * 100 * _flux_rate(35, 10)                                           # at 7.5 s it is 35 cm away, leaving
+    assert cur(f, 7.5) < 0 and abs(cur(f, 7.5) + out) / out < 0.15                 # out: reversed
+    # The same speed nearer the coil changes the flux faster: more current.
+    assert cur(f, 3.9) > 1.5 * cur(f, 3.1)
+    # Flux grows as it comes in and stays high while it is still: the current is its slope, not its size.
+    assert val(at(f, 5.5), "Flux through the coil") > 3 * val(at(f, 1.5), "Flux through the coil")
     toward, away, still = at(f, 3.5), at(f, 7.5), at(f, 5.5)
-    assert toward["px"][0] > toward["px"][2] and away["px"][2] > away["px"][0] and still["sum"] == 0    # red, blue, dark
     assert toward["plots"]["Induced current mA"] > 0 > away["plots"]["Induced current mA"]
+    assert sum(sum(still["grid"][i]) for i in EDGE) == 0                          # no current: the ring is dark
+    assert toward["grid"][0][0] >= toward["grid"][0][2] and away["grid"][0][2] >= away["grid"][0][0]
+    assert toward["vib"] > 0 and away["vib"] > 0 and still["vib"] == 0            # Lenz: it pushes back both ways
     assert toward["tone"] and not still["tone"]
     assert val(toward, "Motion") == "approaching" and val(still, "Motion").startswith("still")
+    assert val(toward, "Coil's near face").startswith("N: pushes") and val(away, "Coil's near face").startswith("S: pulls")
+    # Turn the magnet round (button 1): the current reverses.
+    flipped = run(one("induction"), 10, move % (0, "t > 1 ? 1 : 0"))["frames"]
+    assert abs(cur(flipped, 3.5) + cur(f, 3.5)) < 1e-6 and val(at(flipped, 3.5), "Magnet pole toward the coil") == "S"
     # More turns, more current: as a parameter, and from the knob (50 turns a click).
-    more = run(one("induction", turns=300), 10, move % 0)["frames"]
+    more = run(one("induction", turns=300), 10, move % (0, "0"))["frames"]
     assert abs(cur(more, 3.5) / cur(f, 3.5) - 3) < 0.01
-    knob = run(one("induction"), 10, move % 4)["frames"]
+    knob = run(one("induction"), 10, move % (4, "0"))["frames"]
     assert val(at(knob, 3.5), "Coil turns") == 300 and abs(cur(knob, 3.5) / cur(f, 3.5) - 3) < 0.01
-    fast = run(one("induction", sensitivity=2), 10, move % 0)["frames"]
-    assert abs(cur(fast, 3.5) / cur(f, 3.5) - 2) < 0.01
-    assert run(one("induction", sound=False), 10, move % 0)["tones"] == 0
+    assert run(one("induction", sound=False), 10, move % (0, "0"))["tones"] == 0
 
 
 def test_induction_ignores_a_reading_that_appears_or_jumps():
@@ -289,16 +363,19 @@ def test_induction_ignores_a_reading_that_appears_or_jumps():
     }"""
     f = run(one("induction", turns=1000, sensitivity=10), 7, script)["frames"]
     assert all(val(x, "Induced current (simulated)") == 0 for x in f)
-    assert all(x["sum"] == 0 for x in f)
+    assert all(sum(sum(x["grid"][i]) for i in EDGE) == 0 and x["vib"] == 0 for x in f)
 
 
-def test_induction_by_spinning_or_shaking_has_no_direction():
-    spin = "function (t) { return {az: 1, gz: t < 2 ? 0 : %d, presses: [0, 0, 0]}; }"
-    f = run(one("induction", motion="spin"), 4, spin % 360)["frames"]
-    assert val(at(f, 1), "Induced current (simulated)") == 0
-    assert abs(val(at(f, 3), "Induced current (simulated)") - 100) < 1e-6       # 100 turns × 1 turn a second
-    back = run(one("induction", motion="spin"), 4, spin % -360)["frames"]
-    assert at(back, 3)["px"] == at(f, 3)["px"] and at(f, 3)["px"][2] == 0       # the same amber either way
+def test_induction_a_spinning_magnet_makes_alternating_current():
+    import math
+    spin = "function (t) { return {az: 1, gz: t < 1 ? 0 : 360, presses: [0, 0, 0]}; }"     # one turn a second
+    f = run(one("induction", motion="spin"), 5, spin)["frames"]
+    assert val(at(f, 0.5), "Induced current (simulated)") == 0
+    currents = [val(x, "Induced current (simulated)") for x in f if x["t"] > 1.2]
+    peak = 100 * 2 * math.pi * 0.1                                                  # turns x omega x 0.1
+    assert abs(max(currents) - peak) / peak < 0.05 and abs(min(currents) + peak) / peak < 0.05
+    flips = sum(1 for a, b in zip(currents, currents[1:]) if (a > 0) != (b > 0))
+    assert 6 <= flips <= 9                                                           # two reversals a turn, ~3.8 turns
     shake = "function (t) { return {az: t < 2 ? 1 : 1.5, presses: [0, 0, 0]}; }"
     f = run(one("induction", motion="shake"), 4, shake)["frames"]
     assert val(at(f, 1), "Induced current (simulated)") == 0 and val(at(f, 3.9), "Induced current (simulated)") > 40

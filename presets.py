@@ -88,22 +88,36 @@ PRESETS = [
         "The reaction force experiment is ready. Push the board toward a wall: the faster, the harder the kick.",
     ),
     _plan(
-        "titration", ["titration", "titrate", "neutrali", "滴定", "中和"],
-        "Acid-base titration", "chemistry",
-        "The knob is the burette tap: each click adds 1 mL of sodium hydroxide to hydrochloric acid with "
-        "phenolphthalein in it. At the endpoint the colour jumps.",
-        "All simulated. The pH curve is calculated with the real formula for a strong acid and a strong base.",
-        ["The light grid is the solution in the flask.", "Turn the knob clockwise to add titrant; press it to start again."],
-        [("knob", "Burette: 1 mL of 0.1 mol/L NaOH per click"), ("button3", "Knob press: refill and start again")],
+        "titration", ["titration", "titrate", "neutrali", "burette", "滴定", "中和"],
+        "Acid-base titration: find the endpoint", "chemistry",
+        "The board is the burette, full of sodium hydroxide. Tilt it to open the tap: a little for single drops, "
+        "more for a stream. The flask on the page holds 25 mL of hydrochloric acid with phenolphthalein. Where "
+        "the drops land a pink cloud appears; shake the board to swirl the flask and it disappears, until one "
+        "drop makes the pink stay. That drop is the endpoint. Get as close as you can.",
+        "Your tilting and swirling are real. The chemistry is simulated with the real equations: the pH, the "
+        "colours and the volume at the endpoint are what a real titration would give.",
+        ["Hold the board level: the tap is closed.",
+         "Tip it right over for a stream, just past level for single drops. Each drop clicks.",
+         "Shake the board gently to swirl the flask."],
+        [("tilt", "The burette tap: how far you tip the board"), ("shake", "Swirl the flask"),
+         ("knob", "Add exactly 1 mL per click"), ("button3", "Knob press: refill and start again")],
         [("titration", "always", {"analyte": "acid", "analyte_ml": 25, "analyte_molar": 0.1, "titrant_molar": 0.1,
-                                  "ml_per_click": 1, "indicator": "phenolphthalein"}, "a real pH curve")],
-        ["Add 20 mL quickly and watch how slowly the pH moves.", "Near 25 mL, go one click at a time.",
-         "Read the volume when the colour turns pink and the board beeps.", "Find the jump on the pH chart."],
-        "H⁺ + OH⁻ → H₂O. At the equivalence point the moles of acid and base are equal. Near it, a single "
-        "drop of base takes the pH from about 4 to about 10, and phenolphthalein goes from colourless to pink.",
-        ["Why add the titrant drop by drop near the endpoint?",
-         "If the acid's concentration were unknown, how would the endpoint volume give it?"],
-        "The titration is ready. Turn the knob to add sodium hydroxide; the colour change is the endpoint.",
+                                  "ml_per_click": 1, "tilt_ml_per_s": 1.5, "indicator": "phenolphthalein"},
+          "a real pH curve, a real burette technique")],
+        ["Predict: the acid and the base have the same concentration. How many mL of base will neutralise 25 mL of acid?",
+         "Run in about 20 mL quickly. Watch the ions on the page: every OH⁻ that goes in meets an H⁺ and makes water.",
+         "Look at the pH graph: after 20 mL, has the pH changed much? Why not?",
+         "Now go drop by drop. After each drop, swirl. Stop at the first drop that leaves the flask pink.",
+         "Read your volume and the verdict. Press the knob and try to beat your score.",
+         "Look at the graph again: near 25 mL, how much does a single drop change the pH?"],
+        "H⁺ + OH⁻ → H₂O. Every hydroxide ion that goes in removes one hydrogen ion, so the pH hardly moves while "
+        "plenty of H⁺ is left. At the equivalence point the moles of base equal the moles of acid "
+        "(25 mL × 0.1 mol/L = 2.5 mmol). Almost no H⁺ is left, so one drop of base jumps the pH from about 4 to "
+        "about 10. Phenolphthalein changes colour inside that jump, at pH 8.2 to 10.",
+        ["Why does the pH change so little at first and so suddenly at the end?",
+         "If the base were twice as concentrated, at what volume would the endpoint be?",
+         "Why must you swirl after every drop near the end?"],
+        "The titration is ready. Tip the board to open the burette, and shake it to swirl the flask.",
     ),
     _plan(
         "indicator", ["indicator", "phenolphthalein", "litmus", "acid", "base", "alkali",
@@ -623,21 +637,58 @@ PRESETS = [
     ),
     _plan(
         "induction", ["induction", "induce", "faraday", "lenz", "generator", "dynamo", "electromagnetic",
-                      "电磁感应", "感应", "发电机"],
-        "Electromagnetic induction", "physics",
-        "The board is a magnet and the wall is a coil of wire. Move the magnet toward the coil and a current "
-        "flows one way; pull it back and the current reverses; hold still and there is none.",
-        "Your movement is a real measurement. The coil and its current are simulated.",
-        ["Point the distance sensor at a wall or a book from about 30 cm."],
-        [("distance", "The magnet moving toward and away from the coil"), ("knob", "Coil turns: 50 more per click")],
-        [("induction", "always", {"motion": "distance", "turns": 100, "turns_per_click": 50, "sensitivity": 1},
-          "current follows the speed of the magnet")],
-        ["Hold the magnet still near the coil: is there a current?", "Push it in slowly, then quickly, and compare.",
-         "Pull it out: which way does the current go now?", "Add turns with the knob and repeat."],
-        "A changing magnetic field through a coil drives a current. The faster the change and the more turns "
-        "in the coil, the larger the current, and reversing the movement reverses the current. Generators work this way.",
-        ["Why is there no current when the magnet is still, however strong it is?", "How does a bicycle dynamo light its lamp?"],
-        "Induction is ready. Move the board toward a wall and away, and watch the current change direction.",
+                      "电磁感应", "感应", "发电机", "楞次"],
+        "Electromagnetic induction: make electricity with a magnet", "physics",
+        "The board is a bar magnet and a book on the desk is a coil of wire. The page draws the magnet's field "
+        "lines and counts how many pass through the coil. Push the magnet in and pull it out: current flows only "
+        "while that number changes. Feel the coil push back against your hand.",
+        "Your movement is a real measurement. The field, the coil and the current are simulated with the real law: "
+        "current = number of turns × how fast the flux changes.",
+        ["Stand a thick book upright on the desk: it is the coil.",
+         "Hold the board 40 cm away with the distance sensor pointing at the book. The red end of the magnet on "
+         "the page (N) points at the coil.",
+         "Make sure nothing else is in front of the sensor."],
+        [("distance", "The magnet moving toward and away from the coil"), ("knob", "Coil turns: 50 more per click"),
+         ("button1", "Turn the magnet round (N or S toward the coil)")],
+        [("induction", "always", {"motion": "distance", "turns": 100, "turns_per_click": 50, "flip_button": 1,
+                                  "sensitivity": 1}, "current = turns × rate of change of flux")],
+        ["Predict: if you hold a strong magnet still, right next to the coil, does a current flow? Try it.",
+         "Push the magnet in slowly, then quickly. Which gives more current? Watch the flux graph: the current "
+         "follows its steepness, not its height.",
+         "Pull it out. Which way does the light run round the board now? What does the galvanometer do?",
+         "Feel the board buzz as you push in and as you pull out: the coil fights you both ways. Read which pole its "
+         "near face becomes.",
+         "Make the same movement far from the coil and close to it. Where is the current bigger, and why?",
+         "Press button 1 to turn the magnet round, and push in again. Add turns with the knob."],
+        "A current flows in a coil only while the magnetic flux through it changes (Faraday's law): current ∝ "
+        "turns × rate of change of flux. Moving in increases the flux, moving out decreases it, so the current "
+        "reverses. The induced current always opposes the change that made it (Lenz's law): pushing in, the coil's "
+        "near face becomes the same pole as the magnet and repels it; pulling out, it becomes the opposite pole and "
+        "attracts it. That is why you must do work to make electricity: generators in power stations do this.",
+        ["Why is no current made when the magnet is still, however strong it is?",
+         "Where does the energy of the current come from?",
+         "How would you get more current from the same magnet?"],
+        "Induction is ready. Point the board at a book and push it in and pull it out.",
+    ),
+    _plan(
+        "generator", ["alternating current", "ac generator", "alternator", "交流电", "交流发电机", "交流"],
+        "A generator: alternating current", "physics",
+        "Spin the board flat on the desk like a turntable: it is a magnet turning next to a coil. Watch the current "
+        "on the chart swing one way, then the other, twice every turn.",
+        "The spinning is a real measurement. The coil and the current are simulated.",
+        ["Lay the board flat on a smooth desk or a plate.", "Spin it by hand, about one turn a second."],
+        [("spin", "The magnet turning"), ("knob", "Coil turns: 50 more per click")],
+        [("induction", "always", {"motion": "spin", "turns": 100, "turns_per_click": 50, "flip_button": 0},
+          "flux ∝ cos θ, current ∝ sin θ")],
+        ["Spin slowly and watch the chart. How many times does the current change direction each turn?",
+         "Spin faster: what happens to the height of the wave, and to how close together the peaks are?",
+         "Compare the flux line and the current line: where is the current biggest?"],
+        "As the magnet turns, the flux through the coil rises and falls like cos θ. The current follows its rate "
+        "of change, like sin θ: it reverses twice a turn. That is alternating current. Spinning faster makes the "
+        "flux change faster, so the current is larger and its frequency higher. Mains electricity is made this "
+        "way, 50 or 60 turns a second.",
+        ["Why is the current largest when the flux is zero?", "What sets the frequency of mains electricity?"],
+        "The generator is ready. Spin the board on the desk.",
     ),
     _plan(
         "electromagnet", ["electromagnet", "electro", "coil", "iron core", "电磁铁", "电磁", "线圈", "铁芯"],
@@ -658,22 +709,35 @@ PRESETS = [
         "The electromagnet is ready. Turn the knob for more current and press button one for more turns.",
     ),
     _plan(
-        "lens", ["lens", "image", "focal", "magnif", "凸透镜", "成像", "透镜", "焦距"],
-        "Images in a convex lens", "physics",
-        "The wall is a candle and the board is a lens with a focal length of 10 cm. Move the lens to and fro: "
-        "the page shows where the image forms, how big it is and which way up.",
-        "The distance to the wall is a real measurement. The image is worked out with the lens equation.",
-        ["Point the distance sensor at a wall from 40 cm away.", "Mark 10 cm and 20 cm from the wall with pencils: f and 2f."],
+        "lens", ["lens", "image", "focal", "magnif", "projector", "凸透镜", "成像", "透镜", "焦距"],
+        "Convex lens: focus a candle on a screen", "physics",
+        "The wall is a candle and the board is a lens with a focal length of 10 cm. There is a screen 45 cm from "
+        "the candle. Slide the lens between them until the candle's image on the screen is sharp: the board beeps "
+        "and buzzes. There are exactly two such places. Find both.",
+        "The distance to the wall is a real measurement. The rays and the image are worked out with the lens "
+        "equation, the same as a real lens.",
+        ["Point the distance sensor at a wall, from about 40 cm away.",
+         "Put a pencil on the floor at 45 cm from the wall: that is the screen. The lens must stay between.",
+         "The light grid on the board shows what the screen shows: a sharp candle, or a blurred smear."],
         [("distance", "Object distance u, from the candle to the lens")],
-        [("lens", "always", {"u_source": "distance", "focal_cm": 10}, "1/u + 1/v = 1/f")],
-        ["Start beyond 20 cm: the image is real, upside down and smaller. This is a camera.",
-         "Stop at exactly 20 cm: the image is the same size as the object.",
-         "Go between 10 and 20 cm: the image is larger. This is a projector.",
-         "Go inside 10 cm: the image is virtual, upright and larger. This is a magnifying glass."],
-        "For a convex lens 1/u + 1/v = 1/f. Beyond 2f the image is real, inverted and reduced; between f and "
-        "2f it is real, inverted and enlarged; inside f it is virtual, upright and enlarged.",
-        ["Where must the object be for the image to be the same size?", "Why can a virtual image not be caught on a screen?"],
-        "The lens is ready. Point the board at a wall and move it nearer and further.",
+        [("lens", "always", {"u_source": "distance", "focal_cm": 10, "screen_cm": 45, "aperture_cm": 4},
+          "1/u + 1/v = 1/f; sharp when u + v = the screen distance")],
+        ["Start near the screen and move the lens slowly toward the candle until the board beeps. Is the image "
+         "bigger or smaller than the candle? Which way up?",
+         "Keep going toward the candle until it beeps again. What changed?",
+         "Write down u and v for both places. What do you notice? (Hint: swap them.)",
+         "Move the lens inside 10 cm of the candle: why can the screen catch nothing now?",
+         "Look at the rays on the page: the ray through the centre goes straight on, the ray parallel to the "
+         "axis bends through F."],
+        "A convex lens bends light from each point of the candle back to one point: the image, at a distance v "
+        "with 1/u + 1/v = 1/f. On a screen at the wrong place the light of each point is still spread out: a "
+        "blur. With the screen 45 cm away, u + v = 45 has two answers, u = 15 and u = 30: the two positions swap "
+        "u and v, one enlarged (×2, a projector) and one reduced (×0.5, a camera or the eye). Closer than f the "
+        "rays never meet: the image is virtual and only seen by looking through the lens (a magnifying glass).",
+        ["Why are there two sharp positions and not one?",
+         "What happens if the screen is closer than 4f (40 cm)?",
+         "Which position does your eye use, and which a projector?"],
+        "The lens is ready. Slide the board between the wall and the screen until it beeps.",
     ),
     _plan(
         "refraction", ["refraction", "refract", "reflection", "reflect", "snell", "mirror", "折射", "反射", "全反射"],
@@ -772,7 +836,7 @@ BY_ID = {p["id"]: p for p in PRESETS}
 # What a student's hands do in each experiment: shown under its title in the page's list.
 HANDS = {
     "flame_test": "press, blow", "magnet": "two boards: walk together", "third_law": "push at a wall",
-    "titration": "turn the tap", "indicator": "pick, pour", "hydrogen": "tip in, pour, light",
+    "titration": "tip to pour, shake to swirl", "indicator": "pick, pour", "hydrogen": "tip in, pour, light",
     "permanganate": "pick, shake, pour",
     "pendulum": "swing", "free_fall": "drop", "geiger": "move, press", "circuit": "press, turn",
     "states": "turn up the heat", "resonance": "turn, feel", "hooke": "push, pull", "motion": "walk",
@@ -780,8 +844,8 @@ HANDS = {
     "collision": "slide, bump", "pitch": "turn, clap", "beats": "turn, listen", "doppler": "move fast",
     "echo": "walk", "thunder": "press, count", "colors": "press", "reaction": "press fast",
     "boyle": "squeeze", "parallel": "press, turn", "quake": "tap",
-    "waves": "turn", "lever": "press, slide", "buoyancy": "lower", "induction": "move in and out",
-    "electromagnet": "turn, press, feel", "lens": "move", "refraction": "tilt", "projectile": "aim, fire",
+    "waves": "turn", "lever": "press, slide", "buoyancy": "lower", "induction": "push in, pull out, feel it push back", "generator": "spin",
+    "electromagnet": "turn, press, feel", "lens": "slide to focus", "refraction": "tilt", "projectile": "aim, fire",
     "newton2": "turn, press", "spring_mass": "bounce", "specific_heat": "press, watch",
 }
 

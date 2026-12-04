@@ -33,7 +33,7 @@ MODEL = os.environ.get("LAB_MODEL", "claude-opus-5-5")
 EFFORT = os.environ.get("LAB_EFFORT", "low")
 MAX_EFFECTS = 5
 
-CONTROLS = ["button1", "button2", "button3", "knob", "distance", "tilt", "shake", "mic"]
+CONTROLS = ["button1", "button2", "button3", "knob", "distance", "tilt", "shake", "spin", "mic"]
 FORMS = ["liquid", "powder", "lumps", "flame"]
 GATE = re.compile(r"^(always|(hold|toggle|latch):[1-3]|pulse:[1-3]:\d+(\.\d+)?)$")
 HEX = re.compile(r"^#[0-9a-fA-F]{6}$")

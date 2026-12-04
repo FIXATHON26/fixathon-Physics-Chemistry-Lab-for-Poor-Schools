@@ -395,7 +395,7 @@
 
   // ---------------------------------------------------------------- plan
   var CONTROL = { button1: 'Button 1', button2: 'Button 2', button3: 'Knob press', knob: 'Knob turn',
-                  distance: 'Distance', tilt: 'Tilt', shake: 'Shake', mic: 'Sound' };
+                  distance: 'Distance', tilt: 'Tilt', shake: 'Shake', spin: 'Spin', mic: 'Sound' };
   var SUBJECT = { physics: 'Physics', chemistry: 'Chemistry', both: 'Physics + chemistry' };
   var SOURCE = { claude: 'Planned by Claude', offline: 'Built-in (Claude not connected)', preset: 'Built-in' };
 
