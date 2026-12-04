@@ -12,16 +12,18 @@ experiment from presets.py is returned instead, and the page says so.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
 from pathlib import Path
+from types import SimpleNamespace
 
 import anthropic
 import uvicorn
 from starlette.applications import Starlette
 from starlette.requests import Request
-from starlette.responses import JSONResponse
+from starlette.responses import JSONResponse, Response
 from starlette.routing import Mount, Route
 from starlette.staticfiles import StaticFiles
 
@@ -400,7 +402,30 @@ async def api_make(request: Request) -> JSONResponse:
     return JSONResponse({"design": design_of(p), "plan": normalize_plan(p), "source": "preset"})
 
 
+async def api_sw(_: Request) -> Response:
+    """The service worker (lab/sw.js), with its cache version and precache list in front.
+    The list is every file under web/ plus the page's own API reads (the catalogue and each
+    built-in experiment), and the version is a hash of their contents: it changes exactly when
+    something the page needs offline changes, and nothing is kept by hand. Served from the
+    root so that its scope covers the page."""
+    web = HERE / "web"
+    cached = {"/": (web / "index.html").read_bytes()}
+    for f in sorted(web.rglob("*")):
+        if f.is_file():
+            cached["/" + f.relative_to(web).as_posix()] = f.read_bytes()
+    cached["/api/catalog"] = (await api_catalog(None)).body
+    for p in presets.PRESETS:
+        cached["/api/preset/" + p["id"]] = (await api_preset(SimpleNamespace(path_params={"id": p["id"]}))).body
+    digest = hashlib.sha256()
+    for url, body in cached.items():
+        digest.update(url.encode() + b"\0" + body + b"\0")
+    head = f"const VERSION = {json.dumps(digest.hexdigest()[:16])};\nconst PRECACHE = {json.dumps(list(cached))};\n"
+    return Response(head + (HERE / "sw.js").read_text(), media_type="text/javascript",
+                    headers={"Cache-Control": "no-cache"})
+
+
 app = Starlette(routes=[
+    Route("/sw.js", api_sw),
     Route("/api/make", api_make, methods=["POST"]),
     Route("/api/plan", api_plan, methods=["POST"]),
     Route("/api/catalog", api_catalog),
