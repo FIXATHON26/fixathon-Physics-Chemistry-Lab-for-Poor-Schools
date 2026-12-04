@@ -374,7 +374,7 @@ def test_the_three_featured_experiments_keep_the_state_their_drawings_read():
         "generator": ("function (t) { return {az: 1, gz: 360, presses: [0, 0, 0]}; }",
                       ["pole", "turns", "phi", "rate", "cur", "face", "speed", "hist", "ang"]),
         "lens": ("function (t) { return {az: 1, dist: 150 + 10 * t, presses: [0, 0, 0]}; }",
-                 ["u", "v", "m", "sharp", "blur", "screenGap", "canFocus", "focusAt"]),
+                 ["u", "v", "m", "sharp", "isSharp", "blur", "screenGap", "canFocus", "focusAt", "merged"]),
         "titration": ("function (t) { var a = 70 * Math.PI / 180; return {ay: Math.sin(a), az: Math.cos(a), presses: [0, 0, 0]}; }",
                       ["v", "ph", "veq", "hist", "local", "swirl", "flow", "drops", "ions", "done"]),
     }
@@ -458,6 +458,109 @@ def test_lens_beeps_on_passing_2f():
     assert run(one("lens"), 5, sweep)["beeps"] == 1
     assert run(one("lens"), 5, STILL % (300, 0, 0))["beeps"] == 0
     assert run(one("lens"), 5, STILL % (200, 0, 0))["beeps"] == 0                           # sitting at 2f is not passing it
+
+
+def _lens_frames(params: dict, secs: float, script: str, every: int = 1):
+    """What the lens page draws, frame by frame: [{"texts": [...], "ops": [...]}], from the real engine and scenes."""
+    c = _scenes()
+    c.eval("""function lensFrames(planJson, secs, scriptSrc, every) {
+      var plan = JSON.parse(planJson), eng = LabEngine.create(CATALOG), script = eval('(' + scriptSrc + ')'), out = [], k = 0;
+      eng.load(plan);
+      for (var t = 0; t < secs; t += 1 / 30, k++) {
+        var O = eng.tick(script(t), t);
+        if (k % every) continue;
+        var g = RecordingContext(720, 400);
+        LabScenes.draw(g, 720, 400, O, t);
+        out.push({t: t, ops: g.ops, lcd: O.lcd, reads: O.reads,
+                  texts: g.ops.filter(function (o) { return o.op === 'text'; }).map(function (o) { return o.text; })});
+      }
+      return JSON.stringify(out);
+    }""")
+    return json.loads(c.eval("lensFrames")(json.dumps(one("lens", **params)), secs, script, every))
+
+
+def test_lens_a_screen_nearer_than_4f_is_never_sharp_anywhere():
+    # Just under 4f the blur at the best place is small, but the page says no place is sharp: one verdict for both.
+    sweep = "function (t) { return {az: 1, dist: 100 + 30 * t, presses: [0, 0, 0]}; }"        # u = 10 to 40 cm
+    for screen in (37, 38.5, 39.5, 39.7, 39.99):
+        r = run(one("lens", screen_cm=screen), 10, sweep)
+        assert r["beeps"] == 0 and not [x for x in r["frames"] if val(x, "Image on the screen") == "sharp"], screen
+        assert not [x for x in r["frames"] if x["lcd"]["title"] == "SHARP"], screen
+    page = _lens_frames({"screen_cm": 39.7}, 1, STILL % (200, 0, 0), 10)[-1]["texts"]
+    assert any("NO lens position is sharp" in t for t in page) and "sharp!" not in page
+
+
+def test_lens_screen_at_exactly_4f_has_one_sharp_place_not_two():
+    # S = 4f: u = v = 2f is the only place. The page must not ask for a second one.
+    script = "function (t) { return {az: 1, dist: t < 1 ? 200 : 260, presses: [0, 0, 0]}; }"
+    frames = _lens_frames({"screen_cm": 40}, 3, script, 3)
+    texts = [t for fr in frames for t in fr["texts"]]
+    assert any("one sharp place" in t for t in texts)
+    assert not [t for t in texts if "second sharp place" in t or t == "?" or "swap" in t]
+    assert any("Now bring the lens inside F" in t for t in frames[-1]["texts"])        # nothing left to find
+    # Two places, as before, when the screen is clearly farther than 4f.
+    first = "function (t) { return {az: 1, dist: t < 1 ? 150 : 200, presses: [0, 0, 0]}; }"        # the nearer of the two places
+    two = [t for fr in _lens_frames({"screen_cm": 45}, 3, first, 3) for t in fr["texts"]]
+    assert not [t for t in two if "one sharp place" in t] and any("second sharp place" in t for t in two)
+
+
+def test_lens_small_screen_note_is_a_whole_short_answer():
+    note = lambda mm, **kw: run(one("lens", **kw), 1, STILL % (mm, 0, 0))["frames"][-1]["lcd"]["note"]
+    assert note(300) == "inverted, smaller" and note(150) == "inverted, bigger" and note(200) == "inverted, same size"
+    assert note(50) == "upright, bigger"
+    assert note(300, screen_cm=45) == "inverted, smaller" and note(150, screen_cm=45) == "inverted, bigger"
+    assert all(len(n) <= 20 for n in (note(300), note(150), note(200), note(50), note(150, screen_cm=45)))
+
+
+def test_lens_beeps_once_while_held_at_the_edge_of_a_sharp_place():
+    # The sharp window is a few mm wide and a hand reads +-1.5 mm: one beep per visit, not a rattle. Whatever the lens and the
+    # screen are, the lens crossing one sharp place on the way out and again on the way back beeps twice.
+    for f, S in ((10, 45), (20, 90), (5, 22)):
+        place = (S - (S * S - 4 * S * f) ** 0.5) / 2 * 10         # mm, the nearer sharp place
+        script = ("function (t) { var k = Math.floor(t * 30), c = %f, d = t < 4 ? -0.3 + 0.15 * t : t < 8 ? 0.3 : 0.3 - 0.15 * (t - 8);"
+                  " return {az: 1, dist: c * (1 + d) + (k %% 2 ? 1.5 : -1.5), presses: [0, 0, 0]}; }") % place
+        r = run(one("lens", focal_cm=f, screen_cm=S), 12, script)
+        assert r["beeps"] == 2, (f, S, r["beeps"])
+
+
+def test_lens_calls_the_focal_length_f_not_F():
+    # F is a point on the axis, u is a length: the page says u = f and u = 2f, as the board does.
+    atf = [t for fr in _lens_frames({"screen_cm": 45}, 0.5, STILL % (100, 0, 0), 5) for t in fr["texts"]]
+    bare = [t for mm in (100, 200) for fr in _lens_frames({}, 0.5, STILL % (mm, 0, 0), 5) for t in fr["texts"]]
+    assert any("u = f" in t for t in atf + bare) and any("u = 2f" in t for t in bare)
+    assert not [t for t in atf + bare if re.search(r"u = 2?F", t)]
+
+
+def _segments(ops, color, width):
+    return [p for o in ops if o["op"] == "stroke" and o["color"] == color and o["width"] == width for p in o["paths"]]
+
+
+def test_lens_all_three_rays_reach_the_lens_near_f():
+    # The ray through F leaves the candle and meets the lens plane at a height that grows without bound as u -> f.
+    # Every ray drawn must cross the lens: its piece before the lens ends exactly where its piece after the lens starts.
+    for u in (6.5, 8, 9, 11, 12, 13, 14, 16, 25):
+        ops = _lens_frames({}, 0.2, STILL % (u * 10, 0, 0), 100)[0]["ops"]
+        pink = [p for p in _segments(ops, "#f48fb1", 2.5) if len(p) == 2]      # the rays, not the dashed back-extensions or the legend
+        before = [p for p in pink if p[0][0] < 110]
+        after = [p for p in pink if p[0][0] > 110]
+        assert len(before) == 1 and len(after) == 1, (u, len(before), len(after))
+        assert abs(before[0][1][0] - after[0][0][0]) < 1e-6 and abs(before[0][1][1] - after[0][0][1]) < 1e-6, u
+
+
+def test_lens_candle_label_is_clear_of_the_rays_and_the_virtual_image():
+    def crosses(path, box):                                    # a polyline or polygon touches the box [x0, x1, y0, y1]
+        pts = []
+        for a, b in zip(path, path[1:]):
+            n = max(2, int(max(abs(b[0] - a[0]), abs(b[1] - a[1]))))
+            pts += [(a[0] + (b[0] - a[0]) * k / n, a[1] + (b[1] - a[1]) * k / n) for k in range(n + 1)]
+        return any(box[0] <= x <= box[1] and box[2] <= y <= box[3] for x, y in pts)
+    for u in (3, 5, 6, 8, 12):
+        ops = _lens_frames({}, 0.2, STILL % (u * 10, 0, 0), 100)[0]["ops"]
+        label = next(o for o in ops if o["op"] == "text" and o["text"].startswith("CANDLE"))
+        box = [label["at"][0], label["at"][0] + 0.55 * label["size"] * len(label["text"]), label["at"][1] - label["size"] / 2,
+               label["at"][1] + label["size"] / 2]
+        hit = [o["color"] for o in ops if o["op"] in ("stroke", "fill") and any(crosses(p, box) for p in o["paths"])]
+        assert not hit, (u, hit)
 
 
 def test_refraction_snell_and_total_internal_reflection():

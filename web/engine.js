@@ -1180,7 +1180,7 @@
 
   impl.lens = function (F) {
     var p = F.p, st = F.st, I = F.I, O = F.O, f = p.focal_cm, u, i;
-    st.u = st.v = st.m = null; st.sharp = 0; st.blur = null;
+    st.u = st.v = st.m = null; st.sharp = 0; st.blur = null; st.isSharp = false;
     if (p.u_source === 'knob') u = Math.max(1, p.start_cm + I.knob);
     else if (I.dist == null) { O.read('Object distance u', 'out of range'); O.screen('Lens', '--', 'point at the candle'); return; }
     else u = I.dist / 10;
@@ -1204,31 +1204,60 @@
     st.v = v; st.m = m;
     var kind = real ? 'real, inverted, ' + (side === 0 ? 'same size' : m > 1 ? 'enlarged' : 'reduced')
       : 'virtual, upright, enlarged';
+    var note = (real ? 'inverted, ' : 'upright, ') + (side === 0 ? 'same size' : m > 1 ? 'bigger' : 'smaller');   // fits the small screen whole
     O.read('Image distance v', v, real ? 'cm' : 'cm (virtual: on the candle\'s side)', 1);
     O.read('Magnification', m, '×', 2);
     O.read('Image', kind);
     if (!S) {
       var n = clamp(m * 3, 0.5, 9), c = real ? [255, 150, 30] : [50, 110, 255];
       for (i = 0; i < 9; i++) O.add(real ? BAR[8 - i] : BAR[i], c, clamp(n - i, 0, 1));   // inverted hangs from the top
-      O.screen('Image', 'x' + m.toFixed(2), kind.slice(0, 20), c, clamp(m / 3, 0, 1));
+      O.screen('Image', 'x' + m.toFixed(2), note, c, clamp(m / 3, 0, 1));
       return;
     }
     // With a screen: light from one point of the candle spreads over a circle on the screen
     // unless the screen is where the image forms. Blur circle = aperture x |gap| / v.
-    var lensToScreen = S - u, blur;
-    if (lensToScreen <= 0) blur = Infinity;                          // the lens is past the screen
-    else if (!real) blur = p.aperture_cm * (1 + lensToScreen / -v);  // diverging: never sharp
-    else blur = p.aperture_cm * Math.abs(lensToScreen - v) / v;
-    var sharp = isFinite(blur) ? clamp(1 - blur / 1.2, 0, 1) : 0;
+    var A = p.aperture_cm, BLUR0 = 1.2, SHARP_MIN = 0.85, tol = BLUR0 * (1 - SHARP_MIN);   // sharp > 85 % = blur under tol
+    function blurAt(x) {                                             // blur circle with the lens x cm from the candle
+      var gap = S - x, w;
+      if (gap <= 0) return Infinity;                                 // the lens is past the screen
+      if (x === f) return A;                                         // the limit: the rays leave parallel
+      w = x * f / (x - f);
+      return w > 0 ? A * Math.abs(gap - w) / w : A * (1 + gap / -w); // diverging: never sharp
+    }
+    function edge(inside, outside) {                                 // where the blur first reaches tol between the two lens positions
+      for (var k = 0; k < 60; k++) {
+        var mid = (inside + outside) / 2;
+        if (blurAt(mid) < tol) inside = mid; else outside = mid;
+      }
+      return inside;
+    }
+    var lensToScreen = S - u, blur = blurAt(u);
+    var sharp = isFinite(blur) ? clamp(1 - blur / BLUR0, 0, 1) : 0;
     st.blur = blur; st.sharp = sharp; st.screenGap = lensToScreen;
     st.canFocus = S >= 4 * f;
+    st.merged = false; st.windows = null;
     if (st.canFocus) {                                               // the two sharp places: u + v = S
-      var r = Math.sqrt(S * S - 4 * S * f);
+      var r = Math.sqrt(S * S - 4 * S * f), lo = edge((S - r) / 2, f), hi = edge((S + r) / 2, S);
       st.focusAt = [(S - r) / 2, (S + r) / 2];
+      st.merged = blurAt(S / 2) < tol;                               // between the two places it is still sharp: they are one
+      st.windows = st.merged ? [[lo, hi], [lo, hi]] : [[lo, edge(st.focusAt[0], S / 2)], [edge(st.focusAt[1], S / 2), hi]];
     } else st.focusAt = null;
-    var isSharp = sharp > 0.85;
-    if (isSharp && !st.wasSharp) { O.beep(1100, 90); st.sharpT = F.t; F.say('Sharp! ' + kind + ', ×' + m.toFixed(1), 4); }
-    st.wasSharp = isSharp;
+    var isSharp = st.canFocus && sharp > SHARP_MIN;
+    st.isSharp = isSharp;
+    // One beep per visit to a sharp place: it sounds again only after the lens has left that place's sharp window
+    // by the window's own width, so a hand at the window's edge (and its reading noise) does not rattle.
+    if (!st.beeped) st.beeped = [false, false];
+    if (st.windows) {
+      for (i = 0; i < 2; i++) {
+        var win = st.windows[i], wide = win[1] - win[0];
+        if (u < win[0] - wide || u > win[1] + wide) st.beeped[i] = false;
+      }
+      var near = st.merged || Math.abs(u - st.focusAt[0]) <= Math.abs(u - st.focusAt[1]) ? 0 : 1;
+      if (isSharp && !st.beeped[near]) {
+        st.beeped[near] = true; st.sharpT = F.t;
+        O.beep(1100, 90); F.say('Sharp! ' + kind + ', ×' + m.toFixed(1), 4);
+      }
+    }
     if (isSharp && F.t - st.sharpT < 0.4) O.buzz(0.6);
     // The grid is the screen: a sharp candle (flame and stem, upside down for a real image),
     // or a dim smear when out of focus.
@@ -1244,7 +1273,7 @@
     if (!st.canFocus) O.msg = 'The screen is nearer than 4f: no lens position gives a sharp image';
     O.plot('Sharpness %', sharp * 100);
     O.screen(isSharp ? 'SHARP' : 'Blurred', isSharp ? 'x' + m.toFixed(1) : Math.round(sharp * 100) + '%',
-             isSharp ? kind.slice(0, 20) : 'move the lens', flame, sharp);
+             isSharp ? note : 'move the lens', flame, sharp);
   };
 
   var MEDIA = {                                                        // name, refractive index, colour of the surface

@@ -442,22 +442,28 @@
     var v = u != null && typeof st.v === 'number' && isFinite(st.v) ? st.v : null;
     var real = v != null && v > 0, virt = v != null && v < 0, atF = u != null && v == null;
     var gap = hasScreen && u != null ? S - u : 0, onScreen = hasScreen && u != null && gap > 0;
-    var sharp = val(st.sharp, 0), isSharp = onScreen && real && sharp > 0.85;
+    var sharp = val(st.sharp, 0), isSharp = !!st.isSharp;          // the engine decides: the board and the page always agree
     var canFocus = hasScreen && (st.canFocus != null ? !!st.canFocus : S >= 4 * f);
     var fa = canFocus && st.focusAt && st.focusAt.length === 2 && isFinite(st.focusAt[0]) ? st.focusAt : null;
+    var merged = !!(fa && st.merged), nPlaces = merged ? 1 : 2;     // the two places are one when the window between them is sharp too
 
     // which sharp places have been found (module state: reset on a new run, a new state or a new screen)
     var key = fa ? fa[0].toFixed(2) + ',' + fa[1].toFixed(2) : '';
     if (LENS.st !== st || t < LENS.t - 1e-6 || LENS.key !== key) { LENS.found = [false, false]; LENS.st = st; LENS.key = key; }
     LENS.t = t;
-    if (fa && isSharp) LENS.found[Math.abs(u - fa[0]) <= Math.abs(u - fa[1]) ? 0 : 1] = true;
+    if (fa && isSharp) LENS.found[merged || Math.abs(u - fa[0]) <= Math.abs(u - fa[1]) ? 0 : 1] = true;
     var found = LENS.found, nFound = (found[0] ? 1 : 0) + (found[1] ? 1 : 0);
 
     // scale: candle at x0, everything to the right in cm; heights in pixels (exaggerated, like a textbook)
-    var x0 = 104, XR = hasScreen ? 540 : 704, ay = 165, h = 38;
-    var vs = clamp(104 / A, 5, 36), LH = A / 2 * vs, hcm = h / vs;
+    var x0 = 104, XR = hasScreen ? 540 : 704, ay = 165, hN = 38, LBL_Y = 62;
+    var B = [6, XR, LBL_Y + 10, 272];                           // the rays are drawn inside B, below the 'CANDLE' label
+    var vs = clamp(104 / A, 5, 36), LH = A / 2 * vs, hcm = hN / vs;
+    // The ray through F meets the lens plane, and the image stands, at |f / (f - u)| times the candle's height. The candle is
+    // drawn only as tall as keeps both (and the image's flame) inside B.
+    var FS = 5, FGAP = 8, FLEN = FGAP + 2.2 * FS * 1.13;         // the image's flame: size, gap beyond the arrow tip, longest reach
+    var h = u == null || atF ? hN : Math.min(hN, ((u < f ? ay - B[2] : B[3] - ay) - FLEN) * Math.abs(f - u) / f);
     var Rcm = hasScreen ? Math.max(S * 1.2, (u || 0) + 4) : Math.max(6 * f, (u || 0) * 1.3);
-    var sc = (XR - x0) / Rcm, far = Rcm * 4, B = [6, XR, 54, 272];
+    var sc = (XR - x0) / Rcm, far = Rcm * 4;
     var xl = u == null ? 0 : x0 + u * sc, xs = x0 + S * sc;
     function X(cm) { return x0 + cm * sc; }
     function seg(xa, ya, xb, yb, color, w, dash) {             // x in cm from the candle, y in px above the axis
@@ -487,7 +493,7 @@
     // the bench: axis, wall, ruler in cm from the candle
     line(g, 6, ay, XR, ay, LINE, 1.5);
     U.wall(g, x0 - 44, ay - 80, 106, -1);
-    text(g, 'CANDLE (the wall)', 16, 62, 12, DIM, 'left', true);
+    text(g, 'CANDLE (the wall)', 16, LBL_Y, 12, DIM, 'left', true);
     var rEnd = Math.min(Rcm, (XR - x0) / sc), step = 5, ry = 284;
     while (step * sc < 42) step *= 2;
     line(g, x0, ry, x0 + rEnd * sc, ry, GLASS, 2);
@@ -499,7 +505,7 @@
     }
     if (fa) {                                                  // the sharp places, once found
       for (i = 0; i < 2; i++) {
-        if (!found[i] || (i === 1 && Math.abs(fa[1] - fa[0]) < 0.05)) continue;
+        if (!found[i] || (i === 1 && merged)) continue;
         var fx = X(fa[i]);
         g.fillStyle = L_OK; g.beginPath(); g.moveTo(fx, ry - 1); g.lineTo(fx - 7, ry - 13); g.lineTo(fx + 7, ry - 13); g.closePath(); g.fill();
         text(g, lensFmt(fa[i]), fx, ry + 15, 13, L_OK, 'center', true);
@@ -567,7 +573,7 @@
       text(g, 'LENS (board)', clamp(hasScreen && xl < xs ? Math.min(xl, xs - 75) : xl, 60, XR - 50), virt ? ay + LH + 20 : ay - Math.max(LH, h) - 22, 13, L_GLASS, 'center', true);
 
       // the image
-      var xi = X(xImg), lim = 104, yc = clamp(yi, -lim, lim), cut = Math.abs(yi) > lim;
+      var xi = X(xImg);
       if (blocked) {
         text(g, 'the screen blocks the light', xs, ay + 111, 13, L_IMG, 'center', true);
       } else if (real) {
@@ -575,15 +581,15 @@
           var ghost = onScreen && xImg > S + 0.3, inAir = onScreen && !isSharp && !ghost;
           var al = ghost ? 0.4 : inAir ? 0.6 : 1;
           g.save(); g.globalAlpha = al;
-          if (ghost) dashed(g, xi, ay, xi, ay - yc, L_IMG, 3); else arrow(g, xi, ay, xi, ay - yc, L_IMG, 4);
+          if (ghost) dashed(g, xi, ay, xi, ay - yi, L_IMG, 3); else arrow(g, xi, ay, xi, ay - yi, L_IMG, 4);
           g.restore();
-          if (!cut) lensFlame(g, xi, ay - yc + 8, 5, 1, t, al);
+          lensFlame(g, xi, ay - yi + FGAP, FS, 1, t, al);
           if (ghost && XR - xs > 56) {                          // behind the screen: the light never gets there
             var gx = clamp(xi, xs + 34, XR - 30);
             text(g, 'would', gx, ay - 52, 13, L_IMG, 'center', true);
             text(g, 'meet here', gx, ay - 36, 13, L_IMG, 'center', true);
           } else if (!ghost && !isSharp) {
-            var iy = Math.max(ay - yc * 0.5, ay + 36), left = onScreen && xi + 60 > xs - 40;
+            var iy = Math.max(ay - yi * 0.5, ay + 36), left = onScreen && xi + 60 > xs - 40;
             text(g, 'image', left ? xi - 10 : xi + 10, iy, 13, L_IMG, left ? 'right' : 'left', true);
           }
         } else if (onScreen && XR - xs > 56) {
@@ -592,8 +598,8 @@
         } else if (!onScreen) text(g, 'image: further right →', XR - 4, ay - 60, 13, L_IMG, 'right', true);
       } else if (virt) {
         if (xi >= 12) {
-          g.save(); g.globalAlpha = 0.55; arrow(g, xi, ay, xi, ay - yc, L_VIR, 4); g.restore();
-          if (!cut) lensFlame(g, xi, ay - yc - 8, 5, -1, t, 0.45);
+          g.save(); g.globalAlpha = 0.55; arrow(g, xi, ay, xi, ay - yi, L_VIR, 4); g.restore();
+          lensFlame(g, xi, ay - yi - FGAP, FS, -1, t, 0.45);
           text(g, 'virtual', clamp(xi, 28, 640), ay + 36, 13, L_VIR, 'center', true);
           text(g, 'image', clamp(xi, 28, 640), ay + 52, 13, L_VIR, 'center', true);
         } else {
@@ -609,13 +615,13 @@
         text(g, 'look through', ex + 4, ay + 40, 14, L_VIR, 'center', true);
         text(g, 'the lens', ex + 4, ay + 57, 14, L_VIR, 'center', true);
       } else if (atF) {
-        text(g, 'u = F: the rays leave parallel, no image', 300, 64, 14, ACCENT, 'center', true);
+        text(g, 'u = f: the rays leave parallel, no image', 300, 64, 14, ACCENT, 'center', true);
       }
 
       // what reaches the screen: a point (sharp) or a spread (the blur circle)
       if (onScreen) {
         var ya = clamp(ay - y1, ay - 96, ay + 100), yb = clamp(ay - y2, ay - 96, ay + 100);
-        if (isSharp) disc(g, xs, ay - yc, 6, L_OK);
+        if (isSharp) disc(g, xs, ay - yi, 6, L_OK);
         else if (Math.abs(ya - yb) < 3) disc(g, xs, (ya + yb) / 2, 5, '#ff6d00');
         else line(g, xs, ya, xs, yb, '#ff6d00', 8);
         var bl = val(st.blur, null);
@@ -647,17 +653,18 @@
     if (hasScreen && !canFocus) {
       text(g, 'Screen nearer than 4f (' + lensFmt(4 * f) + ' cm): NO lens position is sharp', 16, 40, 15, '#ff7a6b', 'left', true);
     } else if (hasScreen) {
-      text(g, 'SHARP PLACES', 16, 40, 12, DIM, 'left', true);
-      for (i = 0; i < 2; i++) {
-        var bx = 112 + i * 150, ok = fa && found[i];
-        g.strokeStyle = ok ? L_OK : LINE; g.lineWidth = 2; g.strokeRect(bx, 29, 140, 23);
-        text(g, ok ? 'u ' + lensFmt(fa[i]) + '  v ' + lensFmt(S - fa[i]) + '  ×' + (fa[i] > 0 ? ((S - fa[i]) / fa[i]).toFixed(1) : '-') : '?',
-             bx + 70, 41, 14, ok ? L_OK : DIM, 'center', true);
+      text(g, merged ? 'SHARP PLACE' : 'SHARP PLACES', 16, 40, 12, DIM, 'left', true);
+      for (i = 0; i < nPlaces; i++) {
+        var bx = 112 + i * 150, bw = merged ? 290 : 140, ok = fa && found[i];
+        g.strokeStyle = ok ? L_OK : LINE; g.lineWidth = 2; g.strokeRect(bx, 29, bw, 23);
+        text(g, !ok ? '?' : merged ? 'one sharp place: u = v = ' + lensFmt(S / 2) + ', same size'
+               : 'u ' + lensFmt(fa[i]) + '  v ' + lensFmt(S - fa[i]) + '  ×' + (fa[i] > 0 ? ((S - fa[i]) / fa[i]).toFixed(1) : '-'),
+             bx + bw / 2, 41, 14, ok ? L_OK : DIM, 'center', true);
       }
       if (nFound === 2) text(g, 'u and v swap!', 416, 41, 15, ACCENT, 'left', true);
     } else if (u != null) {
-      var kind = atF ? 'no image (u = F)' : virt ? 'virtual, upright, ×' + num(val(st.m, 0), 1)
-        : 'real, upside down, ×' + num(val(st.m, 0), 1) + (st.side === 0 ? ' (same size: u = 2F)' : val(st.m, 0) > 1 ? ' (bigger)' : ' (smaller)');
+      var kind = atF ? 'no image (u = f)' : virt ? 'virtual, upright, ×' + num(val(st.m, 0), 1)
+        : 'real, upside down, ×' + num(val(st.m, 0), 1) + (st.side === 0 ? ' (same size: u = 2f)' : val(st.m, 0) > 1 ? ' (bigger)' : ' (smaller)');
       text(g, 'Image: ' + kind, 16, 40, 15, virt ? L_VIR : atF ? ACCENT : L_IMG, 'left', true);
     }
 
@@ -707,8 +714,9 @@
     else if (!canFocus) hint = verb + ' anywhere: nothing is sharp. The screen must be at least 4f away.';
     else if (atF) hint = 'At F the rays leave parallel: they never meet, so the screen shows no picture.';
     else if (virt) hint = 'Inside F the rays spread apart: the screen catches nothing. Look through the lens.';
-    else if (isSharp) hint = nFound === 2 ? 'Both sharp places found: compare u and v. They swap!' : 'Sharp! Write down u and v, then find the other sharp place.';
-    else if (nFound === 2) hint = 'Now bring the lens inside F (closer than ' + lensFmt(f) + ' cm to the candle): what happens?';
+    else if (isSharp) hint = merged ? 'Sharp! This is the only sharp place: u = v, the same size. Write down u and v.'
+      : nFound === 2 ? 'Both sharp places found: compare u and v. They swap!' : 'Sharp! Write down u and v, then find the other sharp place.';
+    else if (nFound === nPlaces) hint = 'Now bring the lens inside F (closer than ' + lensFmt(f) + ' cm to the candle): what happens?';
     else if (found[1]) hint = 'Keep going toward the candle: there is a second sharp place.';
     else if (found[0]) hint = verb + ' back toward the screen: there is a second sharp place.';
     else hint = 'Start near the screen and ' + (knob ? 'turn the knob' : 'move the lens') + ' slowly toward the candle until it beeps.';
