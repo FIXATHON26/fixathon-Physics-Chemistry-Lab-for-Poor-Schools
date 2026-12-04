@@ -250,6 +250,7 @@ def normalize_plan(raw: dict) -> dict:
         "explanation": str(raw.get("explanation") or ""),
         "questions": _strings(raw.get("questions"), 4),
         "predict": _predict(raw.get("predict")),
+        "pitfalls": _strings(raw.get("pitfalls"), 4),
         "spoken_reply": str(raw.get("spoken_reply") or ""),
     }
 

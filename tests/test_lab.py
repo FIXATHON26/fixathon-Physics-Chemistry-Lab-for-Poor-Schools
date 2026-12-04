@@ -1166,13 +1166,15 @@ def test_schema_and_prompt_cover_the_catalogue():
 FAKE_PAGE = """
 var T = 0, FRAME = null, RESP = {}, els = {}, SENT = [];
 function mkEl() {
-  var e = {style: {}, dataset: {}, children: [], value: '0', checked: false, hidden: false, textContent: '',
+  var e = {style: {}, dataset: {}, children: [], value: '0', checked: false, hidden: false,
            className: '', tagName: 'DIV', width: 640, height: 170, _l: {},
            classList: {toggle: function () {}, add: function () {}, remove: function () {}},
            appendChild: function (c) { this.children.push(c); return c; },
            addEventListener: function (ev, fn) { (this._l[ev] = this._l[ev] || []).push(fn); },
            setAttribute: function () {},
            getContext: function () { return new Proxy({}, {get: function () { return function () {}; }}); }};
+  var own = '';      // like a real node, setting the text drops the children
+  Object.defineProperty(e, 'textContent', {get: function () { return own; }, set: function (s) { own = s; this.children = []; }});
   e.parentNode = {classList: e.classList};
   return e;
 }
@@ -1181,7 +1183,7 @@ var document = {
     if (IDS.indexOf(id) < 0) throw new Error('index.html has no element #' + id);
     return els[id] || (els[id] = mkEl());
   },
-  createElement: mkEl, createTextNode: function () { return {}; }, addEventListener: function () {}
+  createElement: mkEl, createTextNode: function (s) { return {textContent: s, children: []}; }, addEventListener: function () {}
 };
 // Web Audio stand-in: any property is itself, any call returns itself, as a number it is 0.
 var ANY = new Proxy(function () {}, {
@@ -1190,7 +1192,9 @@ var ANY = new Proxy(function () {}, {
 });
 var AudioContext = ANY;
 var navigator = {mediaDevices: {getUserMedia: function () { return Promise.resolve({getTracks: function () { return []; }}); }}};
-var window = globalThis, performance = {now: function () { return T; }};
+var PRINTS = 0, window = globalThis, performance = {now: function () { return T; }};
+function print() { PRINTS++; }
+function allText(n) { return [n.textContent].concat(n.children.map(allText)).join('\\n'); }
 function setInterval(fn) { FRAME = fn; }
 function setTimeout() {}
 function fetch(url) { return Promise.resolve({json: function () { return Promise.resolve(RESP[url]); }}); }
@@ -1223,6 +1227,7 @@ def _page():
     assert len(ids) == len(set(ids)), "duplicate id in index.html"
     c = quickjs.Context()
     c.eval((LAB / "web" / "engine.js").read_text())
+    c.eval((LAB / "web" / "classroom.js").read_text())
     c.eval("var IDS = " + json.dumps(ids))
     c.eval(FAKE_PAGE)
     chips = [{"id": p["id"], "title": p["title"], "subject": p["subject"], "featured": p["id"] in presets.FEATURED}
@@ -1568,6 +1573,51 @@ def test_page_shows_ready_offline_and_updates_only_when_the_teacher_presses_the_
     assert c.eval("POSTED.join()") == "SKIP_WAITING" and c.eval("RELOADED") == 0
     c.eval("CHANGE()")                                        # the new worker has taken over
     assert c.eval("RELOADED") == 1
+
+
+def test_the_three_featured_experiments_carry_pitfalls():
+    for pid in presets.FEATURED:
+        pit = server.normalize_plan(presets.BY_ID[pid])["pitfalls"]
+        assert len(pit) >= 2 and all(len(s) > 40 for s in pit), pid
+    assert all(not server.normalize_plan(p)["pitfalls"] for p in presets.PRESETS if p["id"] not in presets.FEATURED)
+
+
+def test_rotation_every_group_measures_once_and_no_more_than_the_boards():
+    c = quickjs.Context()
+    c.eval((LAB / "web" / "classroom.js").read_text())
+    for groups, boards in [(1, 1), (5, 2), (7, 3), (3, 8), (6, 3)]:
+        rounds = json.loads(c.eval(f"JSON.stringify(LabClassroom.rotation(Array.from({{length: {groups}}}, (_, i) => 'g' + i), "
+                                   f"Array.from({{length: {boards}}}, (_, i) => 'b' + i)))"))
+        assert len(rounds) == -(-groups // boards), (groups, boards)
+        for r in rounds:
+            used = [s["board"] for s in r["slots"] if s["board"]]
+            assert 1 <= len(used) <= boards and len(set(used)) == len(used), (groups, boards, r["round"])
+        for g in range(groups):
+            assert sum(r["slots"][g]["board"] is not None for r in rounds) == 1, (groups, boards, g)
+    assert c.eval("JSON.stringify(LabClassroom.rotation([], ['b']))") == "[]"
+    assert c.eval("LabClassroom.groupCount(23, 4)") == 6 and c.eval("LabClassroom.groupCount(0, 4)") == 0 \
+        and c.eval("LabClassroom.groupCount(8, 0)") == 0
+
+
+def test_page_prints_a_sheet_with_pitfalls_the_prediction_and_the_rotation():
+    c, pump, load = _page()
+    load("induction")
+    assert c.eval("els.print.disabled") is False
+    for s in presets.BY_ID["induction"]["pitfalls"]:
+        assert s in c.eval("allText(els.planBody)") and s in c.eval("allText(els.sheet)")
+    load("pendulum")
+    sheet = c.eval("allText(els.sheet)")
+    q = presets.PREDICT["pendulum"]
+    assert presets.BY_ID["pendulum"]["title"] in sheet and q["ask"] in sheet and "______" in sheet
+    assert "Who measures when" not in sheet                          # no rotation until the teacher gives numbers
+    c.eval("els.rChildren.value = '23'; els.rSize.value = '4'; els.rBoards.value = '2'; els.rMinutes.value = '5';"
+           "fire('rChildren', 'input')")
+    assert "6 groups, 2 boards: 3 rounds, about 15 minutes" in c.eval("allText(els.rotation)")
+    assert "Who measures when" in c.eval("allText(els.sheet)") and "Group 6" in c.eval("allText(els.sheet)")
+    c.eval("els.rBoards.value = ''; fire('rBoards', 'input')")
+    assert c.eval("allText(els.rotation).trim()") == "" and "Who measures when" not in c.eval("allText(els.sheet)")
+    c.eval("fire('print', 'click')")
+    assert c.eval("PRINTS") == 1
 
 
 if __name__ == "__main__":

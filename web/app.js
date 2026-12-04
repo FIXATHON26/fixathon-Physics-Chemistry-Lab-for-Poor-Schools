@@ -20,6 +20,32 @@
 
   var eng = null, plan = null;
 
+  // Words for the printed sheet and for sharing boards between groups. (The rest of the page's
+  // words are where they were written; this is the place to translate for these parts.)
+  var TEXT = {
+    sheetNeed: 'What you need',
+    sheetDo: 'Do it',
+    sheetLook: 'What to look for',
+    sheetScience: 'The science',
+    sheetThink: 'Think about it',
+    sheetPitfalls: 'What can go wrong, and how to spot it',
+    sheetPredict: 'Predict first, then measure',
+    sheetMine: function (unit) { return 'My prediction' + (unit ? ' (' + unit + ')' : '') + ': ______________'; },
+    sheetMeasured: function (unit) { return 'The board measured' + (unit ? ' (' + unit + ')' : '') + ': ______________'; },
+    sheetWhy: 'Why they differ: ____________________________________________',
+    sheetRotation: 'Who measures when',
+    pitfalls: 'What can go wrong',
+    group: function (n) { return 'Group ' + n; },
+    board: function (n) { return 'Board ' + n; },
+    round: function (n) { return 'Round ' + n; },
+    measures: function (board) { return 'Measures on ' + board; },
+    predicts: 'Predicts: writes a prediction for the next turn',
+    rotationSummary: function (groups, boards, rounds, minutes) {
+      return groups + (groups === 1 ? ' group, ' : ' groups, ') + boards + (boards === 1 ? ' board: ' : ' boards: ') +
+        rounds + (rounds === 1 ? ' round' : ' rounds') + (minutes > 0 ? ', about ' + Math.round(rounds * minutes * 10) / 10 + ' minutes in all' : '') + '.';
+    }
+  };
+
   // ------------------------------------------------------------- notices
   function notice(text) {
     var n = $('notice');
@@ -450,6 +476,7 @@
     list(box, 'Do it', p.steps, true);
     if (p.explanation) { box.appendChild(el('h3', null, 'The science')); box.appendChild(el('p', null, p.explanation)); }
     list(box, 'Think about it', p.questions, false);
+    list(box, TEXT.pitfalls, p.pitfalls, false);
 
     var det = el('details');
     det.appendChild(el('summary', null, 'Technical: effects in use'));
@@ -519,6 +546,69 @@
     $('predMsg').textContent = 'Recorded. Why might the measurement differ from your prediction? Do another trial, or make a new prediction.';
   }
 
+  // ------------------------------------- a sheet to print and to copy on the blackboard
+  // Built from the loaded experiment (and the rotation, if the teacher made one); the style
+  // sheet shows only this when printing. The prediction is the notebook's own (plan.predict).
+  var lastRotation = null;
+
+  function buildSheet() {
+    var s = $('sheet');
+    s.textContent = '';
+    if (!plan) return;
+    s.appendChild(el('h1', null, plan.title));
+    if (plan.summary) s.appendChild(el('p', null, plan.summary));
+    list(s, TEXT.sheetNeed, plan.setup, true);
+    list(s, TEXT.sheetDo, plan.steps, true);
+    if (plan.honesty) { s.appendChild(el('h3', null, TEXT.sheetLook)); s.appendChild(el('p', null, plan.honesty)); }
+    if (plan.explanation) { s.appendChild(el('h3', null, TEXT.sheetScience)); s.appendChild(el('p', null, plan.explanation)); }
+    list(s, TEXT.sheetThink, plan.questions, false);
+    list(s, TEXT.sheetPitfalls, plan.pitfalls, false);
+    if (plan.predict) {
+      s.appendChild(el('h3', null, TEXT.sheetPredict));
+      s.appendChild(el('p', null, plan.predict.ask));
+      s.appendChild(el('p', 'blank', TEXT.sheetMine(plan.predict.unit)));
+      s.appendChild(el('p', 'blank', TEXT.sheetMeasured(plan.predict.unit)));
+      s.appendChild(el('p', 'blank', TEXT.sheetWhy));
+    }
+    if (lastRotation) {
+      s.appendChild(el('h3', null, TEXT.sheetRotation));
+      showRotation(s, lastRotation);
+    }
+  }
+
+  // ------------------------------------------ few boards, many groups (teachers)
+  function showRotation(box, info) {
+    box.appendChild(el('p', null, TEXT.rotationSummary(info.groups.length, info.boards.length, info.rounds.length, info.minutes)));
+    var table = el('table', 'rotation'), head = el('tr');
+    head.appendChild(el('th'));
+    info.rounds.forEach(function (r) { head.appendChild(el('th', null, TEXT.round(r.round))); });
+    table.appendChild(head);
+    info.groups.forEach(function (g, i) {
+      var row = el('tr');
+      row.appendChild(el('th', null, g));
+      info.rounds.forEach(function (r) {
+        var b = r.slots[i].board;
+        row.appendChild(el('td', b ? 'measures' : 'predicts', b ? TEXT.measures(b) : TEXT.predicts));
+      });
+      table.appendChild(row);
+    });
+    box.appendChild(table);
+  }
+
+  function updateRotation() {
+    var box = $('rotation'), size = +$('rSize').value, boards = Math.floor(+$('rBoards').value);
+    var count = window.LabClassroom.groupCount(+$('rChildren').value, size);
+    box.textContent = '';
+    lastRotation = null;
+    if (count && boards >= 1) {
+      var names = function (n, label) { var l = []; for (var i = 1; i <= n; i++) l.push(label(i)); return l; };
+      var groups = names(count, TEXT.group), bs = names(boards, TEXT.board);
+      lastRotation = { groups: groups, boards: bs, rounds: window.LabClassroom.rotation(groups, bs), minutes: +$('rMinutes').value };
+      showRotation(box, lastRotation);
+    }
+    buildSheet();
+  }
+
   function loadPlan(p, source) {
     plan = p;
     eng.load(p);
@@ -527,6 +617,8 @@
     chart.series = {}; chart.order = []; readKey = ''; $('reads').textContent = '';
     renderPlan(p, source);
     setupPredict(p.predict);
+    $('print').disabled = false;
+    buildSheet();
     if (planUsesMic(p) && !micOn) { $('useMic').checked = true; micStart(); }
   }
 
@@ -709,6 +801,8 @@
     $('predRecord').addEventListener('click', recordTrial);
     $('predAgain').addEventListener('click', function () { lockPrediction(false); });
     $('predIn').addEventListener('keydown', function (e) { if (e.key === 'Enter') { e.preventDefault(); lockIn(); } });
+    $('print').addEventListener('click', function () { window.print(); });
+    ['rChildren', 'rSize', 'rBoards', 'rMinutes'].forEach(function (id) { $(id).addEventListener('input', updateRotation); });
     $('make').addEventListener('click', function () { openWorkshop(true); });
     $('wsClose').addEventListener('click', function () { openWorkshop(false); });
     $('ok').addEventListener('click', makeIt);

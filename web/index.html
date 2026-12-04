@@ -61,7 +61,20 @@
       <button id="toBench" type="button" class="primary" hidden>Try it on the bench</button>
     </section>
   </div>
+  <section id="rotationBox" aria-labelledby="rTitle">
+    <h3 id="rTitle">3. Few boards, many groups</h3>
+    <p class="muted">Tell us the class and the boards: each round shows which groups measure and which predict meanwhile.</p>
+    <div class="row wrap rotInputs">
+      <label>Children in the class <input id="rChildren" type="number" min="1" step="1"></label>
+      <label>Children in a group <input id="rSize" type="number" min="1" step="1"></label>
+      <label>Boards you have <input id="rBoards" type="number" min="1" step="1"></label>
+      <label>Minutes a turn (optional) <input id="rMinutes" type="number" min="0" step="any"></label>
+    </div>
+    <div id="rotation"></div>
+  </section>
 </div>
+
+<div id="sheet" aria-hidden="true"></div>
 
 <main>
   <!-- 1. Experiments: pick one and do it. -->
@@ -137,6 +150,7 @@
 
   <!-- 3. Plan -->
   <section id="plan" aria-label="Plan">
+    <button id="print" type="button" class="small" disabled>Print this experiment</button>
     <!-- Predict first, then measure: each trial goes in the notebook beside the prediction. -->
     <div id="predict" class="predict" hidden>
       <h3>Predict first</h3>
@@ -172,6 +186,7 @@
 <script src="scenes-mech.js"></script>
 <script src="scenes-waves.js"></script>
 <script src="scenes-misc.js"></script>
+<script src="classroom.js"></script>
 <script src="app.js"></script>
 </body>
 </html>
