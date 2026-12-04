@@ -220,6 +220,146 @@ def test_titration_by_tilting_the_burette_drops_swirl_and_a_verdict():
     assert val(at(k, 2.9), "Titrant added") == 9
 
 
+# The board tipped by `tilt` degrees and the knob at `knob` clicks (JS expressions of t).
+TI_SCRIPT = """function (t) {
+  var a = (%s) * Math.PI / 180;
+  return {ay: Math.sin(a), az: Math.cos(a), knob: %s, presses: [0, 0, 0]};
+}"""
+TI_TO_25 = "Math.min(25, Math.floor(t * 10))"                             # 1 mL a click: exactly equivalence
+
+
+def _titration(secs: float, tilt: str = "0", knob: str = "0", **params) -> dict:
+    """Runs titration for `secs` and draws the last frame. Returns every frame's message, readings,
+    volume and pH; the last state; the drawing's ops and texts; and the model
+    (LabEngine.titrationPh) for these parameters."""
+    c = _scenes()
+    c.eval("""function tiRun(planJson, secs, scriptSrc) {
+      var eng = LabEngine.create(CATALOG), script = eval('(' + scriptSrc + ')'), O, t, frames = [];
+      eng.load(JSON.parse(planJson));
+      for (t = 0; t < secs; t += 1 / 30) {
+        O = eng.tick(script(t), t);
+        frames.push({t: t, msg: O.msg, reads: O.reads, v: O.scene.st.v, ph: O.scene.st.ph});
+      }
+      var g = RecordingContext(720, 400);
+      LabScenes.draw(g, 720, 400, O, t);
+      return JSON.stringify({frames: frames, st: O.scene.st, p: O.scene.p, ops: g.ops});
+    }""")
+    r = json.loads(c.eval("tiRun")(json.dumps(one("titration", **params)), secs, TI_SCRIPT % (tilt, knob)))
+    r["texts"] = [o["text"] for o in r["ops"] if o["op"] == "text"]
+    r["model"] = lambda v: c.eval("LabEngine.titrationPh(%s, %r)" % (json.dumps(r["p"]), v))
+    return r
+
+
+def _endpoint_frame(r: dict) -> int:
+    return next(i for i, f in enumerate(r["frames"]) if f["msg"] and "Endpoint" in f["msg"])
+
+
+def test_titration_endpoint_waits_for_the_indicator_to_change_colour():
+    # Phenolphthalein in acid: exactly 25.00 mL, the equivalence point, is pH 7 and still colourless.
+    exact = _titration(8, knob=TI_TO_25)
+    assert abs(exact["st"]["v"] - 25) < 1e-9 and abs(exact["st"]["ph"] - 7) < 1e-9
+    assert not [f for f in exact["frames"] if f["msg"] and "Endpoint" in f["msg"]]
+    assert not exact["st"]["done"]
+    # Then a slight tilt: the endpoint is the first frame past phenolphthalein's 8.2 stop: the first pink.
+    acid = _titration(10, tilt="t > 8 ? 30 : 0", knob=TI_TO_25)
+    f, i = acid["frames"], _endpoint_frame(acid)
+    assert f[i]["ph"] > 8.2 >= f[i - 1]["ph"]
+    # Base in the flask, a steady trickle through pH 10 to 8.2: the endpoint is the pink gone, not fading.
+    base = _titration(10, tilt="t > 4 ? 50 : 0", knob="Math.min(24, Math.floor(t * 10))", analyte="base")
+    f, i = base["frames"], _endpoint_frame(base)
+    assert f[i]["ph"] <= 8.2 < f[i - 1]["ph"]
+    # Universal indicator changes colour all along: the endpoint is the first titrant past equivalence.
+    assert not _titration(8, knob=TI_TO_25, indicator="universal")["st"]["done"]
+    assert _titration(8, knob="Math.min(26, Math.floor(t * 10))", indicator="universal")["st"]["done"]
+
+
+def test_titration_endpoint_words_follow_the_colour_change():
+    acid = _titration(10, tilt="t > 8 ? 30 : 0", knob=TI_TO_25)
+    base = _titration(10, tilt="t > 8 ? 30 : 0", knob=TI_TO_25, analyte="base")
+    said = lambda r: r["frames"][_endpoint_frame(r)]["msg"]
+    assert "stays" in said(acid) and "gone" in said(base)                  # pink appears / pink disappears
+    assert any("stays" in s for s in acid["texts"]) and any("gone" in s for s in base["texts"])
+    assert not any("stays" in s for s in base["texts"])
+
+
+def test_titration_verdict_is_worked_out_again_after_more_titrant():
+    # A stream to 25.5 mL and a verdict; then tipped again, to 30 mL, and held still.
+    r = _titration(40, tilt="t < 17 || (t > 27 && t < 30) ? 80 : 0")
+    f = r["frames"]
+    assert val(at(f, 26), "Result").startswith("Good") and abs(at(f, 26)["v"] - 25.5) < 0.05
+    assert val(at(f, 29), "Result") is None                                 # titrant going in: no verdict yet
+    assert val(f[-1], "Result").startswith("Overshot") and abs(r["st"]["v"] - 30) < 0.1
+
+
+def test_titration_last_drop_and_curve_are_the_model_s():
+    r = _titration(4, knob=TI_TO_25)
+    assert r["st"]["phDrop"] == r["model"](25 - 0.05)                       # the pH one drop (0.05 mL) earlier
+    assert "pH +" + "%.2f" % (r["st"]["ph"] - r["model"](25 - 0.05)) in r["texts"]
+    # The whole burette in one frame: the curve still follows the model, not a straight chord.
+    far = _titration(2, knob="t > 1 ? 50 : 0")
+    gx, gy, gw, gh = 530, 42, 176, 192                                      # the graph box in K.titration
+    curve = max((o for o in far["ops"] if o["op"] == "stroke" and o["color"] == "#ffb300" and o["width"] == 3),
+                key=lambda o: sum(len(p) for p in o["paths"]))
+    pts = sorted(pt for p in curve["paths"] for pt in p)
+    for v in (10, 20, 40):
+        x = gx + gw * v / 50
+        a, b = max(p for p in pts if p[0] <= x), min(p for p in pts if p[0] >= x)
+        y = a[1] if b[0] == a[0] else a[1] + (b[1] - a[1]) * (x - a[0]) / (b[0] - a[0])
+        assert abs(y - (gy + gh - gh * far["model"](v) / 14)) < 1, (v, y)    # within a pixel
+
+
+def test_titration_tap_is_closed_only_when_nothing_flows():
+    r = _titration(20, tilt="21.5")
+    assert r["st"]["flow"] > 0 and r["st"]["v"] > 0
+    assert val(r["frames"][-1], "Tap") == "drop by drop" and "drop by drop" in r["texts"]
+    level = _titration(3)
+    assert level["st"]["flow"] == 0 and val(level["frames"][-1], "Tap") == "closed" and "tap closed" in level["texts"]
+
+
+def test_titration_keeps_the_equivalence_hidden_until_the_endpoint():
+    before = _titration(3, knob="Math.min(20, Math.floor(t * 10))")
+    assert val(before["frames"][-1], "Expected endpoint") is None
+    assert not [s for s in before["texts"] if "equivalence" in s]
+    after = _titration(4, knob="Math.min(27, Math.floor(t * 10))")
+    assert val(after["frames"][-1], "Expected endpoint") == 25
+    assert [s for s in after["texts"] if "equivalence" in s]
+
+
+def test_titration_counts_only_the_water_the_reaction_made():
+    texts = _titration(2)["texts"]
+    assert "H2O made 0" in texts and "H2O 0" not in texts
+
+
+def test_titration_upside_down_shows_the_angle_it_draws():
+    texts = _titration(2, tilt="180")["texts"]
+    assert "tilt 90°" in texts and "tilt 180°" not in texts
+
+
+def test_titration_magnified_particles_do_not_cover_each_other():
+    # The whole burette in: the most particles there will ever be, held still so none is flying in.
+    r = _titration(5, knob="t > 1 ? 50 : 0")
+    cx, cy, rr = 362, 150, 104                                              # the magnified circle in K.titration
+    names = {"H+", "OH-", "H2O", "Na+", "Cl-"}
+    parts, discs = [], []                                                   # a particle: the discs filled before its label
+    for o in r["ops"]:
+        if o["op"] == "fill" and o["paths"]:
+            pts = [pt for p in o["paths"] for pt in p]
+            mx, my = sum(p[0] for p in pts) / len(pts), sum(p[1] for p in pts) / len(pts)
+            discs.append((mx, my, max(((p[0] - mx) ** 2 + (p[1] - my) ** 2) ** 0.5 for p in pts)))
+        elif o["op"] == "text":
+            if o["text"] in names and (o["at"][0] - cx) ** 2 + (o["at"][1] - cy) ** 2 < rr * rr:
+                parts.append(discs)
+            discs = []
+    made = next(int(s.split()[-1]) for s in r["texts"] if s.startswith("H2O ") and s.split()[-1].isdigit())
+    assert len(parts) == 5 * made                                           # spectators, 2x titrant's, water, excess
+    for i in range(len(parts)):
+        for j in range(i):
+            for a in parts[i]:
+                for b in parts[j]:
+                    d = ((a[0] - b[0]) ** 2 + (a[1] - b[1]) ** 2) ** 0.5
+                    assert d >= a[2] + b[2], (i, j, round(d, 2), round(a[2] + b[2], 2))
+
+
 def test_lens_with_a_screen_is_sharp_in_exactly_two_places():
     # Screen 45 cm from the candle, f = 10 cm: sharp at u = 15 (x2) and u = 30 (x0.5).
     sweep = "function (t) { return {az: 1, dist: 100 + 25 * t, presses: [0, 0, 0]}; }"        # 10 cm out to 42.5 cm
@@ -376,7 +516,7 @@ def test_the_three_featured_experiments_keep_the_state_their_drawings_read():
         "lens": ("function (t) { return {az: 1, dist: 150 + 10 * t, presses: [0, 0, 0]}; }",
                  ["u", "v", "m", "sharp", "isSharp", "blur", "screenGap", "canFocus", "focusAt", "merged"]),
         "titration": ("function (t) { var a = 70 * Math.PI / 180; return {ay: Math.sin(a), az: Math.cos(a), presses: [0, 0, 0]}; }",
-                      ["v", "ph", "veq", "hist", "local", "swirl", "flow", "drops", "ions", "done"]),
+                      ["v", "ph", "phDrop", "veq", "tap", "local", "swirl", "flow", "drops", "ions", "done"]),
     }
     c.eval("""function stateOf(planJson, secs, scriptSrc) {
       var eng = LabEngine.create(CATALOG), script = eval('(' + scriptSrc + ')'), O;
