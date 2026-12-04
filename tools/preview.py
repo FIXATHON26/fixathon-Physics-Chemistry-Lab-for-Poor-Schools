@@ -52,7 +52,7 @@ function preview(planJson, secs, scriptSrc) {
 def context() -> quickjs.Context:
     c = quickjs.Context()
     c.eval((LAB / "web" / "engine.js").read_text())
-    for f in sorted((LAB / "web").glob("scenes*.js")):
+    for f in [LAB / "web" / "scenes.js", *sorted((LAB / "web").glob("scenes-*.js"))]:
         c.eval(f.read_text())
     c.eval((LAB / "tools" / "fakecanvas.js").read_text())
     c.eval("var CATALOG = " + json.dumps(catalog.CATALOG))

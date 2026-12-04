@@ -749,6 +749,52 @@ def test_page_drives_a_board_in_the_firmware_s_own_words():
     assert c.eval("els.notice.textContent") == ""
 
 
+SCENE_KINDS = {"reagents": "pour"}                       # effects that name their picture something else
+
+
+def _scenes() -> quickjs.Context:
+    c = ctx()
+    for f in [LAB / "web" / "scenes.js", *sorted((LAB / "web").glob("scenes-*.js"))]:
+        c.eval(f.read_text())
+    c.eval((LAB / "tools" / "fakecanvas.js").read_text())
+    c.eval("""function drawAll(planJson, secs, scriptSrc, every) {
+      var plan = JSON.parse(planJson), eng = LabEngine.create(CATALOG), script = eval('(' + scriptSrc + ')'), out = [];
+      eng.load(plan);
+      for (var t = 0; t < secs; t += 1 / 30) {
+        var O = eng.tick(script(t), t);
+        if (Math.round(t * 30) %% every) continue;
+        var g = RecordingContext(720, 400), err = null;
+        try { LabScenes.draw(g, 720, 400, O, t); } catch (e) { err = String(e && e.stack || e); }
+        out.push({t: t, kind: O.scene && O.scene.kind, ops: g.ops.length, err: err,
+                  texts: g.ops.filter(function (o) { return o.op === 'text'; }).map(function (o) { return o.text; })});
+      }
+      return JSON.stringify(out);
+    }""".replace("%%", "%"))
+    return c
+
+
+def test_every_effect_has_a_picture_of_the_whole_experiment():
+    c = _scenes()
+    kinds = set(json.loads(c.eval("JSON.stringify(Object.keys(LabScenes.kinds))")))
+    missing = [e["id"] for e in catalog.EFFECTS if SCENE_KINDS.get(e["id"], e["id"]) not in kinds]
+    assert not missing, "no drawer in web/scenes*.js for: " + ", ".join(missing)
+
+
+def test_every_scene_draws_cleanly_while_everything_moves():
+    c = _scenes()
+    for e in catalog.EFFECTS:
+        frames = json.loads(c.eval("drawAll")(json.dumps(one(e["id"])), 8, BUSY, 20))
+        assert all(f["kind"] == SCENE_KINDS.get(e["id"], e["id"]) for f in frames), e["id"]
+        bad = [f for f in frames if f["err"]]
+        assert not bad, (e["id"], bad[0]["t"], bad[0]["err"][:400])
+        assert all(f["ops"] > 5 for f in frames), (e["id"], "draws almost nothing")
+        texts = [t for f in frames for t in f["texts"]]
+        assert not [t for t in texts if "NaN" in t or "undefined" in t or "Infinity" in t], (e["id"], texts[:20])
+    for p in presets.PRESETS:
+        frames = json.loads(c.eval("drawAll")(json.dumps(server.normalize_plan(p)), 6, BUSY, 30))
+        assert not [f for f in frames if f["err"]], p["id"]
+
+
 if __name__ == "__main__":
     failed = 0
     for name, fn in sorted(globals().items()):
