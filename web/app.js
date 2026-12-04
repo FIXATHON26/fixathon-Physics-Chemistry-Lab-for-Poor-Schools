@@ -562,6 +562,7 @@
   var lastReads = [], readKinds = {}, pred = null;
 
   function setupPredict(q) {
+    readKinds = {};                                        // a new plan: no readout seen yet
     pred = q ? { q: q, value: null, trials: 0 } : null;
     $('predict').hidden = !q;
     $('predRows').textContent = ''; $('predBook').hidden = true;
