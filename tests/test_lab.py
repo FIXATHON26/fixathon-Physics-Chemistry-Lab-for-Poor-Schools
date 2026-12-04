@@ -422,6 +422,135 @@ def test_induction_a_spinning_magnet_makes_alternating_current():
     assert val(at(f, 1), "Induced current (simulated)") == 0 and val(at(f, 3.9), "Induced current (simulated)") > 40
 
 
+def _induction_drawn(c, plan: dict, secs: float, script: str) -> dict:
+    """Runs the engine for secs, then draws the last frame: its readouts, state, drawing ops and texts."""
+    c.eval("""function drawLast(planJson, secs, scriptSrc) {
+      var eng = LabEngine.create(CATALOG), script = eval('(' + scriptSrc + ')'), O, t, last;
+      eng.load(JSON.parse(planJson));
+      for (t = 0; t < secs; t += 1 / 30) { O = eng.tick(script(t), t); last = t; }
+      var g = RecordingContext(720, 400);
+      LabScenes.draw(g, 720, 400, O, last);
+      return JSON.stringify({reads: O.reads, st: O.scene.st, ops: g.ops});
+    }""")
+    out = json.loads(c.eval("drawLast")(json.dumps(plan), secs, script))
+    out["texts"] = [o["text"] for o in out["ops"] if o["op"] == "text"]
+    return out
+
+
+def _drawn_number(texts: list, prefix: str) -> float:
+    return next(float(re.match(r"[-+]?[\d.]+", t[len(prefix):]).group()) for t in texts if t.startswith(prefix))
+
+
+# Still at 40 cm, toward the coil at 10 cm/s to 20 cm, still, away at 10 cm/s, still; button 1 from t > 1 (S faces).
+INDUCTION_S = """function (t) {
+  var d = t < 2 ? 400 : t < 4 ? 400 - 100 * (t - 2) : t < 6 ? 200 : t < 8 ? 200 + 100 * (t - 6) : 400;
+  return {az: 1, dist: d, presses: [t > 1 ? 1 : 0, 0, 0]};
+}"""
+
+
+def test_induction_motion_readout_follows_the_movement_whichever_pole_faces():
+    f = run(one("induction"), 10, INDUCTION_S)["frames"]
+    assert val(at(f, 3.5), "Magnet pole toward the coil") == "S"
+    assert val(at(f, 3.5), "Motion") == "approaching" and val(at(f, 7.5), "Motion").startswith("moving away")
+    gone = run(one("induction"), 1, STILL % ("null", 0, 0))["frames"]
+    assert val(gone[-1], "Motion") == "no reading"
+
+
+def test_induction_hint_with_s_facing_asks_for_the_next_step():
+    c = _scenes()
+    pushing = _induction_drawn(c, one("induction"), 3.5, INDUCTION_S)
+    assert pushing["st"]["pole"] == -1 and any("pull it out" in t for t in pushing["texts"])
+    pulling = _induction_drawn(c, one("induction"), 7.5, INDUCTION_S)
+    assert any(t.startswith("Press button 1 to turn the magnet round") for t in pulling["texts"])
+
+
+def test_induction_turning_the_magnet_round_near_the_coil_makes_a_current_pulse():
+    # Held still 3 cm from the coil; button 1 at t = 3 turns the magnet round.
+    hold = "function (t) { return {az: 1, dist: 30, presses: [t > 3 ? 1 : 0, 0, 0]}; }"
+    f = [x for x in run(one("induction"), 6, hold)["frames"] if x["t"] > 2]
+    flux = [val(x, "Flux through the coil") for x in f]
+    cur = [val(x, "Induced current (simulated)") for x in f]
+    assert flux[0] > 0 > flux[-1] and abs(flux[0] + flux[-1]) < 1e-9 * abs(flux[0])
+    # The flux turns over smoothly, not in one step, and the current is its rate of change (10 mA per unit/s):
+    # the charge that flows is 10 x the change of flux (Faraday).
+    assert max(abs(b - a) for a, b in zip(flux, flux[1:])) < abs(flux[-1] - flux[0]) / 2
+    charge = sum(i * (b["t"] - a["t"]) for i, a, b in zip(cur[1:], f, f[1:]))
+    assert abs(charge - 10 * (flux[-1] - flux[0])) < 0.05 * abs(10 * (flux[-1] - flux[0]))
+    assert max(x["vib"] for x in f) > 0 and cur[-1] == 0 and cur[0] == 0
+
+
+def test_induction_a_slow_push_makes_a_small_current_not_none():
+    # 20 cm to 10 cm at 2.5 cm/s: the flux grows, so a current flows, however slowly.
+    slow = "function (t) { var d = t < 2 ? 200 : t < 6 ? 200 - 25 * (t - 2) : 100; return {az: 1, dist: d, presses: [0, 0, 0]}; }"
+    f = run(one("induction"), 7, slow)["frames"]
+    expect = 10 * 100 * _flux_rate(15, 2.5)                                       # at t = 4 it is 15 cm away
+    assert abs(val(at(f, 4), "Induced current (simulated)") - expect) / expect < 0.15
+    assert val(at(f, 4), "Motion") == "approaching"
+    # A sensor that jitters by a few mm while the board is held still is not motion; the same jitter on a
+    # slow push still lets the push through.
+    # Up to 3 mm either way, each frame on its own (a hash of the frame number, hashed again so that
+    # neighbouring frames do not follow each other).
+    noise = "Math.round(3 * ((Math.sin(((Math.sin(Math.round(t * 30) * 12.9898) * 43758.5453) % 1) * 78.233) * 43758.5453) % 1))"
+    still = run(one("induction"), 8, "function (t) { return {az: 1, dist: 150 + %s, presses: [0, 0, 0]}; }" % noise)["frames"]
+    moving = [val(x, "Induced current (simulated)") != 0 for x in still if x["t"] > 1]
+    assert sum(moving) <= 0.01 * len(moving), sum(moving)
+    f = run(one("induction"), 7, slow.replace("return {az: 1, dist: d", "return {az: 1, dist: d + " + noise))["frames"]
+    pushed = [val(x, "Induced current (simulated)") > 0 for x in f if 3 < x["t"] < 6]
+    assert sum(pushed) >= 0.9 * len(pushed), sum(pushed)
+
+
+def test_induction_lines_through_the_coil_change_over_the_distances_taught():
+    c = _scenes()
+    held = lambda mm: _induction_drawn(c, one("induction"), 1, STILL % (mm, 0, 0))["texts"]
+    counts = [_drawn_number(held(mm), "lines through the coil: ") for mm in (400, 300, 200, 100, 30)]
+    assert counts[0] > 0 and all(a < b for a, b in zip(counts, counts[1:])), counts
+
+
+def test_induction_spinning_line_count_follows_the_flux():
+    c = _scenes()
+    plan = server.normalize_plan(presets.BY_ID["generator"])
+    for secs in (2.1, 2.17, 2.3, 2.45, 2.6, 2.9):
+        d = _induction_drawn(c, plan, secs, "function (t) { return {az: 1, gz: 360, presses: [0, 0, 0]}; }")
+        lines = _drawn_number(d["texts"], "lines through the coil: ")
+        share = abs(d["st"]["phi"]) / d["st"]["turns"]
+        assert abs(lines / 16 - share) <= 1 / 16, (secs, lines, share)
+
+
+def test_induction_flux_graph_fills_its_panel_for_n_and_for_s():
+    c = _scenes()
+
+    def flux_trace_height(plan, secs, script):
+        d = _induction_drawn(c, plan, secs, script)
+        ys = [p[1] for o in d["ops"] if o["op"] == "stroke" and o["color"] == "#ffb300" and o["width"] == 3
+              for path in o["paths"] for p in path if p[1] > 240]
+        return max(ys) - min(ys)
+    n = "function (t) { var d = t < 2 ? 400 : t < 4 ? 400 - 100 * (t - 2) : 200; return {az: 1, dist: d, presses: [0, 0, 0]}; }"
+    s = "function (t) { var d = t < 10 ? 400 : t < 12 ? 400 - 100 * (t - 10) : 200; return {az: 1, dist: d, presses: [t > 0.5 ? 1 : 0, 0, 0]}; }"
+    panel = 50                                                                    # the flux panel's height in indGraph
+    assert flux_trace_height(one("induction"), 4.2, n) > panel / 2
+    assert flux_trace_height(one("induction"), 12.2, s) > panel / 2
+
+
+def test_induction_shaking_shows_no_flux_it_does_not_model():
+    c = _scenes()
+    shake = "function (t) { return {az: t < 1 ? 1 : 1.5, presses: [0, 0, 0]}; }"
+    d = _induction_drawn(c, one("induction", motion="shake"), 2, shake)
+    assert val(d, "Induced current (simulated)") > 0 and val(d, "Flux through the coil") is None
+    assert not [t for t in d["texts"] if "flux" in t.lower() or t.startswith("lines through")], d["texts"]
+    # No flux at all, shaken or out of range, draws no line through NaN (JSON writes NaN as null).
+    gone = _induction_drawn(c, one("induction"), 2, STILL % ("null", 0, 0))
+    assert "null" not in json.dumps(d["ops"]) and "null" not in json.dumps(gone["ops"])
+
+
+def test_induction_knob_never_takes_the_coil_below_its_fewest_turns():
+    fewest = catalog.BY_ID["induction"]["params"]["turns"]["min"]
+    move = "function (t) { return {az: 1, dist: 400 - 100 * t, knob: -5, presses: [0, 0, 0]}; }"
+    f = run(one("induction"), 2, move)["frames"]
+    assert val(f[-1], "Coil turns") == fewest
+    assert val(f[-1], "Induced current (simulated)") > 0 and val(f[-1], "Motion") == "approaching"
+
+
+
 def test_lens_image_distance_and_kind():
     def lens(mm, **params):
         return run(one("lens", **params), 1, STILL % (mm, 0, 0))["frames"][-1]
