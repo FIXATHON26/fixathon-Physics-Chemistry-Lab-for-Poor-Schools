@@ -167,3 +167,30 @@ dl.controls dd { margin: 0; }
 #planBody details { margin-top: 16px; }
 #planBody code { font-size: 12px; color: var(--dim); overflow-wrap: anywhere; }
 .busy { color: var(--accent); }
+
+
+/* the printed sheet and the button that prints it */
+#plan > #print { margin-bottom: 10px; }
+
+/* few boards, many groups */
+.rotInputs label { font-size: 13px; color: var(--dim); display: grid; gap: 3px; }
+.rotInputs input { width: 150px; background: #10141a; border: 1px solid var(--line); border-radius: 8px; padding: 4px 8px; }
+#rotationBox, #rotation { overflow-x: auto; }
+table.rotation { border-collapse: collapse; font-size: 13px; }
+table.rotation th, table.rotation td { border: 1px solid var(--line); padding: 4px 8px; text-align: left; vertical-align: top; }
+table.rotation td.measures { color: var(--ok); font-weight: 700; }
+table.rotation td.predicts { color: var(--dim); }
+
+/* the sheet: nothing on screen; the only thing on paper */
+#sheet { display: none; }
+@media print {
+  body > *:not(#sheet) { display: none !important; }
+  #sheet { display: block; }
+  body { background: #fff; color: #000; font-size: 12pt; }
+  #sheet h1 { font-size: 20pt; letter-spacing: 0; margin: 0 0 6pt; }
+  #sheet h3 { color: #000; font-size: 13pt; margin: 12pt 0 4pt; border-bottom: 1px solid #000; }
+  #sheet p.blank { margin: 14pt 0 0; }
+  #sheet ol, #sheet ul { margin: 0; padding-left: 20pt; }
+  #sheet li, #sheet h3, table.rotation tr { break-inside: avoid; }
+  #sheet table.rotation th, #sheet table.rotation td { border-color: #000; color: #000; }
+}
