@@ -1,0 +1,354 @@
+"""Voice lab server: the page, the effect catalogue, and the Claude planner.
+
+    python lab/server.py            # http://localhost:8000
+
+The teacher says what experiment they want; Claude answers with a plan built
+from the effects in catalog.py; the page runs it on the board (Web Serial) or in
+the on-screen simulator. Without Claude credentials the nearest ready-made
+experiment from presets.py is returned instead, and the page says so.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+from pathlib import Path
+
+import anthropic
+import uvicorn
+from starlette.applications import Starlette
+from starlette.requests import Request
+from starlette.responses import JSONResponse
+from starlette.routing import Mount, Route
+from starlette.staticfiles import StaticFiles
+
+import catalog
+import presets
+
+HERE = Path(__file__).parent
+MODEL = os.environ.get("LAB_MODEL", "claude-opus-5-5")
+# A spoken request should be answered in seconds: low effort is enough to pick
+# and tune a few effects. Raise it with LAB_EFFORT=medium for more careful plans.
+EFFORT = os.environ.get("LAB_EFFORT", "low")
+MAX_EFFECTS = 5
+
+CONTROLS = ["button1", "button2", "button3", "knob", "distance", "beacon", "tilt", "shake", "mic"]
+GATE = re.compile(r"^(always|(hold|toggle|latch):[1-3]|pulse:[1-3]:\d+(\.\d+)?)$")
+HEX = re.compile(r"^#[0-9a-fA-F]{6}$")
+
+SYSTEM = f"""\
+You plan classroom science experiments for teachers whose schools have no lab equipment. \
+All they have is one small electronics board with a few sensors, lights, a motor and a speaker, \
+plugged into a laptop. The teacher says aloud what they want to show (physics or chemistry, \
+middle or high school); you answer with a plan, and the web page starts running it on the board at once.
+
+Two kinds of experiment, and the class must always know which one it is watching:
+- A real measurement: the sensors truly measure the thing (a pendulum's period, a fall time, \
+distance against time, loudness). Prefer this whenever the hardware can do it.
+- A simulation: the board is a prop that behaves like the real thing (a flame, a magnet, a reagent, \
+a circuit). Chemistry is always this. The colours, numbers and laws must be the real ones, so that \
+what the class sees is what the real experiment would show.
+Say which it is in `honesty`, in a sentence a teacher can read to the class.
+
+# The board
+{catalog.HARDWARE}
+# How a plan runs
+`effects` is a short list of building blocks from the catalogue below, all running at once. \
+Their light adds up on the one LED grid, so one effect is usually right and three is a lot; \
+do not stack two that both fill the grid unless one is gated.
+
+Each effect has a `gate`:
+- `always`: runs all the time (the default).
+- `hold:N`: only while button N is held.
+- `toggle:N`: button N switches it on and off.
+- `latch:N`: starts when button N is first pressed and stays on.
+- `pulse:N:S`: runs for S seconds after each press of button N.
+N is 1 or 2 for the buttons and 3 for a press of the knob. Give each button one job: \
+if an effect already uses a button (its description says so), do not gate another effect on it.
+
+`params` lists only the parameters you want to change from their defaults, as name and value \
+(the value written as text: "40", "true", "#ff0000", "Cu").
+
+Chemistry with reagents: fill `reagents` (which button pours what, and its colour) and `reactions` \
+(which combination of buttons gives which colour, visual effect and one-line observation), and \
+include the `reagents` effect, which is the beaker that shows them. A reaction applies when all \
+the buttons in `needs` have been pressed; the largest matching one wins, so list the full \
+combination as well as its parts. Visual effects: {", ".join(catalog.FX)}. \
+For a flame test, use the `flame` effect and give each reagent a `flame_color`; leave out \
+the `reagents` effect and `reactions`. Otherwise leave `flame_color` empty. There are three \
+buttons, so at most three reagents; shaking the board pours the beaker out.
+
+If nothing in the catalogue fits, build the nearest thing from `map`, `alarm`, `light` and `sound`, \
+and say plainly in `summary` what is approximate. If the request needs a sensor the board does not \
+have, plan the closest experiment it can do and say so.
+
+# The catalogue
+{catalog.render_for_prompt()}
+
+# Writing the plan
+Write every text field in the language the teacher spoke. The readers are a teacher in front of \
+a class and the students: short, concrete sentences.
+- `setup`: how to place and hold the board, and what to label the buttons. Two to four steps.
+- `controls`: what each input the experiment uses stands for.
+- `steps`: what to do with the class, in order, as predict-then-observe where it fits. Three to six.
+- `explanation`: the science, with the equation if there is one.
+- `questions`: two or three discussion questions.
+- `spoken_reply`: one or two sentences, read aloud to the teacher as soon as the plan is ready: \
+what is set up and the first thing to do.
+
+The message may include the plan now running on the board. If the teacher is asking to change \
+it ("make the flame green", "slower"), keep everything they did not ask to change. If they are \
+asking for a different experiment, start afresh.
+"""
+
+_PARAM = {
+    "type": "object",
+    "properties": {"name": {"type": "string"}, "value": {"type": "string"}},
+    "required": ["name", "value"],
+    "additionalProperties": False,
+}
+SCHEMA = {
+    "type": "object",
+    "properties": {
+        "title": {"type": "string"},
+        "subject": {"type": "string", "enum": ["physics", "chemistry", "both"]},
+        "summary": {"type": "string"},
+        "honesty": {"type": "string"},
+        "setup": {"type": "array", "items": {"type": "string"}},
+        "controls": {"type": "array", "items": {
+            "type": "object",
+            "properties": {"control": {"type": "string", "enum": CONTROLS}, "role": {"type": "string"}},
+            "required": ["control", "role"], "additionalProperties": False}},
+        "reagents": {"type": "array", "items": {
+            "type": "object",
+            "properties": {"button": {"type": "integer", "enum": [1, 2, 3]}, "name": {"type": "string"},
+                           "color": {"type": "string"}, "flame_color": {"type": "string"}},
+            "required": ["button", "name", "color", "flame_color"], "additionalProperties": False}},
+        "reactions": {"type": "array", "items": {
+            "type": "object",
+            "properties": {"needs": {"type": "array", "items": {"type": "integer", "enum": [1, 2, 3]}},
+                           "color": {"type": "string"}, "fx": {"type": "string", "enum": catalog.FX},
+                           "note": {"type": "string"}},
+            "required": ["needs", "color", "fx", "note"], "additionalProperties": False}},
+        "effects": {"type": "array", "items": {
+            "type": "object",
+            "properties": {"effect": {"type": "string", "enum": [e["id"] for e in catalog.EFFECTS]},
+                           "gate": {"type": "string"},
+                           "params": {"type": "array", "items": _PARAM},
+                           "why": {"type": "string"}},
+            "required": ["effect", "gate", "params", "why"], "additionalProperties": False}},
+        "steps": {"type": "array", "items": {"type": "string"}},
+        "explanation": {"type": "string"},
+        "questions": {"type": "array", "items": {"type": "string"}},
+        "spoken_reply": {"type": "string"},
+    },
+    "required": ["title", "subject", "summary", "honesty", "setup", "controls", "reagents", "reactions",
+                 "effects", "steps", "explanation", "questions", "spoken_reply"],
+    "additionalProperties": False,
+}
+
+
+def _coerce(spec: dict, value):
+    """One parameter value, forced into what the catalogue allows (else the default)."""
+    kind = spec["type"]
+    if kind == "num":
+        try:
+            v = float(value)
+        except (TypeError, ValueError):
+            return spec["def"]
+        if v != v:  # NaN
+            return spec["def"]
+        return min(max(v, spec["min"]), spec["max"])
+    if kind == "bool":
+        return value is True or str(value).strip().lower() in ("true", "1", "yes")
+    if kind == "enum":
+        return value if value in spec["options"] else spec["def"]
+    if kind == "color":
+        return value if isinstance(value, str) and HEX.match(value) else spec["def"]
+    return str(value)[:60]
+
+
+def _strings(items, limit=8) -> list[str]:
+    return [str(s) for s in (items or []) if str(s).strip()][:limit]
+
+
+def normalize_plan(raw: dict) -> dict:
+    """A plan the engine can run, whatever came in: unknown effects, parameters,
+    gates and colours are dropped or replaced by defaults, never passed through."""
+    effects = []
+    for e in (raw.get("effects") or [])[:MAX_EFFECTS]:
+        spec = catalog.BY_ID.get(e.get("effect"))
+        if not spec:
+            continue
+        given = e.get("params") or {}
+        if isinstance(given, list):  # Claude's [{name, value}] form
+            given = {p.get("name"): p.get("value") for p in given if isinstance(p, dict)}
+        params = {k: _coerce(s, given[k]) for k, s in spec["params"].items() if k in given}
+        gate = e.get("gate") if isinstance(e.get("gate"), str) and GATE.match(e["gate"]) else "always"
+        effects.append({"effect": spec["id"], "gate": gate, "params": params, "why": str(e.get("why") or "")})
+
+    reagents, seen = [], set()
+    for r in raw.get("reagents") or []:
+        b = r.get("button")
+        if b not in (1, 2, 3) or b in seen:
+            continue
+        seen.add(b)
+        flame = r.get("flame_color") or ""
+        reagents.append({
+            "button": b, "name": str(r.get("name") or f"试剂 {b}")[:30],
+            "color": r["color"] if HEX.match(str(r.get("color") or "")) else "#ffffff",
+            "flame_color": flame if HEX.match(str(flame)) else "",
+        })
+    reactions = []
+    for q in raw.get("reactions") or []:
+        needs = sorted({n for n in (q.get("needs") or []) if n in seen})
+        if not needs or len(needs) != len(set(q.get("needs") or [])):
+            continue  # it names a button that pours nothing: it could never, or wrongly, fire
+        reactions.append({
+            "needs": needs,
+            "color": q["color"] if HEX.match(str(q.get("color") or "")) else "#ffffff",
+            "fx": q.get("fx") if q.get("fx") in catalog.FX else "none",
+            "note": str(q.get("note") or "")[:120],
+        })
+    # Reactions need the beaker to be seen at all.
+    if reactions and not any(e["effect"] == "reagents" for e in effects):
+        effects.insert(0, {"effect": "reagents", "gate": "always", "params": {}, "why": ""})
+
+    controls = [{"control": c["control"], "role": str(c.get("role") or "")}
+                for c in raw.get("controls") or [] if c.get("control") in CONTROLS]
+    return {
+        "title": str(raw.get("title") or "实验"),
+        "subject": raw.get("subject") if raw.get("subject") in ("physics", "chemistry", "both") else "physics",
+        "summary": str(raw.get("summary") or ""),
+        "honesty": str(raw.get("honesty") or ""),
+        "setup": _strings(raw.get("setup")),
+        "controls": controls,
+        "reagents": reagents,
+        "reactions": reactions,
+        "effects": effects,
+        "steps": _strings(raw.get("steps")),
+        "explanation": str(raw.get("explanation") or ""),
+        "questions": _strings(raw.get("questions"), 4),
+        "spoken_reply": str(raw.get("spoken_reply") or ""),
+    }
+
+
+def offline_plan(text: str) -> tuple[dict | None, str]:
+    p = presets.match(text)
+    if p:
+        return normalize_plan(p), f"已从内置实验中选出最接近的：{p['title']}。"
+    return None, "内置实验里没有匹配的；请换个说法，或点击下方的内置实验。"
+
+
+class NoCredentials(Exception):
+    """No Claude API key, token or signed-in profile on this machine."""
+
+
+_client: anthropic.AsyncAnthropic | None = None
+
+
+def client() -> anthropic.AsyncAnthropic:
+    global _client
+    if _client is None:
+        _client = anthropic.AsyncAnthropic()
+    return _client
+
+
+async def claude_plan(text: str, current: dict | None) -> dict:
+    """Ask Claude for a plan. Raises anthropic errors, or ValueError with a reason to show."""
+    content = f"The teacher said: {text}"
+    if current:
+        slim = {k: current[k] for k in ("title", "reagents", "reactions", "effects") if k in current}
+        content = (f"The plan now running on the board:\n{json.dumps(slim, ensure_ascii=False)}\n\n"
+                   f"The teacher now says: {text}")
+    try:
+        response = await _ask(content)
+    except TypeError as e:
+        # How the SDK reports "no API key, token or profile found": not an API error.
+        if "authentication" in str(e).lower():
+            raise NoCredentials() from e
+        raise
+    if response.stop_reason == "refusal":
+        raise ValueError("Claude 拒绝了这个请求，请换一种说法。")
+    if response.stop_reason == "max_tokens":
+        raise ValueError("方案太长被截断了，请把要求说得简单一些。")
+    body = next((b.text for b in response.content if b.type == "text"), "")
+    try:
+        return json.loads(body)
+    except json.JSONDecodeError as e:
+        raise ValueError("Claude 的回答不是有效的方案，请再试一次。") from e
+
+
+async def _ask(content: str):
+    return await client().beta.messages.create(
+        model=MODEL,
+        max_tokens=8000,
+        # If a safety classifier declines (chemistry wording can trip one), the API
+        # re-runs the request on a fallback model inside the same call.
+        betas=["server-side-fallback-2026-07-01"],
+        fallbacks="default",
+        system=[{"type": "text", "text": SYSTEM, "cache_control": {"type": "ephemeral"}}],
+        output_config={"effort": EFFORT, "format": {"type": "json_schema", "schema": SCHEMA}},
+        messages=[{"role": "user", "content": content}],
+    )
+
+
+async def api_plan(request: Request) -> JSONResponse:
+    try:
+        body = await request.json()
+    except json.JSONDecodeError:
+        return JSONResponse({"error": "请求不是 JSON"}, status_code=400)
+    text = str(body.get("text") or "").strip()
+    if not text:
+        return JSONResponse({"error": "没有听到内容"}, status_code=400)
+    current = body.get("current") if isinstance(body.get("current"), dict) else None
+
+    problem = None
+    try:
+        plan = normalize_plan(await claude_plan(text[:2000], current))
+        if plan["effects"]:
+            return JSONResponse({"plan": plan, "source": "claude", "model": MODEL})
+        problem = "Claude 的方案里没有可运行的效果。"
+    except ValueError as e:
+        problem = str(e)
+    except anthropic.AuthenticationError:
+        problem = "Claude 凭据无效。"
+    except anthropic.PermissionDeniedError:
+        problem = "这个 Claude 凭据没有使用该模型的权限。"
+    except anthropic.RateLimitError:
+        problem = "Claude 请求过于频繁，请稍后再试。"
+    except anthropic.APIStatusError as e:
+        problem = f"Claude 服务出错（{e.status_code}）。"
+    except anthropic.APIConnectionError:
+        problem = "连不上 Claude 服务，请检查网络。"
+    except NoCredentials:
+        problem = "还没有配置 Claude 凭据：在终端运行 ant auth login，或设置 ANTHROPIC_API_KEY 后重启服务。"
+
+    plan, note = offline_plan(text)
+    return JSONResponse({"plan": plan, "source": "offline", "notice": f"{problem} {note}"})
+
+
+async def api_catalog(_: Request) -> JSONResponse:
+    chips = [{"id": p["id"], "title": p["title"], "subject": p["subject"]} for p in presets.PRESETS]
+    return JSONResponse({"catalog": catalog.CATALOG, "presets": chips, "model": MODEL})
+
+
+async def api_preset(request: Request) -> JSONResponse:
+    p = presets.BY_ID.get(request.path_params["id"])
+    if not p:
+        return JSONResponse({"error": "没有这个内置实验"}, status_code=404)
+    return JSONResponse({"plan": normalize_plan(p), "source": "preset"})
+
+
+app = Starlette(routes=[
+    Route("/api/plan", api_plan, methods=["POST"]),
+    Route("/api/catalog", api_catalog),
+    Route("/api/preset/{id}", api_preset),
+    Mount("/", StaticFiles(directory=HERE / "web", html=True)),
+])
+
+if __name__ == "__main__":
+    # localhost only: Web Serial and the microphone need a secure context, and
+    # http://localhost counts as one. Forward this port from a dev container.
+    uvicorn.run(app, host=os.environ.get("LAB_HOST", "127.0.0.1"), port=int(os.environ.get("LAB_PORT", "8000")))

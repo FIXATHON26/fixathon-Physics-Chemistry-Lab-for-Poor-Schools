@@ -1,0 +1,603 @@
+/* The page: voice in, plan from the server, engine tick, board or simulator out. */
+(function () {
+  'use strict';
+
+  var $ = function (id) { return document.getElementById(id); };
+  function el(tag, cls, text) {
+    var n = document.createElement(tag);
+    if (cls) n.className = cls;
+    if (text != null) n.textContent = text;       // model text never goes in as HTML
+    return n;
+  }
+  function clamp(x, a, b) { return x < a ? a : x > b ? b : x; }
+  function hex2(v) { v = Math.round(clamp(v, 0, 255)); return (v < 16 ? '0' : '') + v.toString(16); }
+  function hexOf(c) { return hex2(c[0]) + hex2(c[1]) + hex2(c[2]); }
+  // An LED at 30 % drive still looks bright; a screen pixel at 30 % looks dark.
+  function screenColor(c) {
+    function g(v) { return Math.round(255 * Math.pow(clamp(v, 0, 255) / 255, 0.55)); }
+    return 'rgb(' + g(c[0]) + ',' + g(c[1]) + ',' + g(c[2]) + ')';
+  }
+
+  var eng = null, plan = null, busy = false;
+
+  // ------------------------------------------------------------- notices
+  function notice(text) {
+    var n = $('notice');
+    n.hidden = !text;
+    n.textContent = text || '';
+  }
+
+  // ------------------------------------------------------- simulated inputs
+  // Index 0, 1 = buttons 1 and 2; index 2 = the knob's push, which is "button 3".
+  var sim = { knob: 0, down: [false, false, false], presses: [0, 0, 0], shakeUntil: 0, fallUntil: 0 };
+  function press(i) { if (!sim.down[i]) { sim.down[i] = true; sim.presses[i]++; } audioInit(); }
+  function release(i) { sim.down[i] = false; }
+
+  function simInputs(now) {
+    var roll = +$('sRoll').value * Math.PI / 180, pitch = +$('sPitch').value * Math.PI / 180;
+    var ay = Math.sin(roll), ax = Math.sin(pitch), az = Math.sqrt(Math.max(0, 1 - ax * ax - ay * ay));
+    var gx = 0, gz = +$('sSpin').value;
+    if ($('doSwing').checked) gx = 70 * Math.sin(2 * Math.PI * now / 1.42);       // a 50 cm pendulum
+    if (now < sim.fallUntil) { ax = 0; ay = 0; az = 0.03; }
+    else if (now < sim.shakeUntil) { ax += Math.random() * 2 - 1; az += 1.6; }
+    var d = +$('sDist').value;
+    return { dist: d >= 1500 ? null : d, ax: ax, ay: ay, az: az, gx: gx, gy: 0, gz: gz,
+             beacon: 30 + +$('sBeacon').value * 20 };
+  }
+
+  // --------------------------------------------------------------- board
+  var board = { port: null, reader: null, writer: null, connected: false, last: null, knob0: 0,
+                busy: false, busyAt: 0, sent: {}, warned: false };
+  var enc = new TextEncoder();
+
+  function setBoardUi() {
+    $('boardState').textContent = board.connected ? '主板已连接' : '模拟模式';
+    $('boardState').className = 'pill' + (board.connected ? ' on' : '');
+    $('connect').textContent = board.connected ? '断开主板' : '连接主板';
+    $('sensorMode').textContent = board.connected ? '（来自主板）' : '（模拟：拖动滑块）';
+    ['sDist', 'sRoll', 'sPitch', 'sSpin', 'sMic', 'sBeacon'].forEach(function (id) {
+      $(id).parentNode.classList.toggle('live', board.connected);
+    });
+  }
+
+  async function connect() {
+    if (board.connected) { await disconnect(); return; }
+    if (!navigator.serial) {
+      notice('这个浏览器不支持 Web Serial。请用电脑版 Chrome 或 Edge 打开 http://localhost:8000 。');
+      return;
+    }
+    try {
+      var port = await navigator.serial.requestPort();
+      await port.open({ baudRate: 115200 });
+      try { await port.setSignals({ dataTerminalReady: true, requestToSend: false }); } catch (e) { /* not all ports have the lines */ }
+      board.port = port;
+      board.writer = port.writable.getWriter();
+      board.connected = true; board.last = null; board.sent = {}; board.busy = false; board.warned = false;
+      setBoardUi(); notice('');
+      readLoop(port);
+      setTimeout(function () {
+        if (board.connected && !board.last) {
+          notice('主板没有发来数据。请先把 lab/firmware 烧录到主板（atech upload lab/firmware），并关闭其他占用串口的程序。');
+        }
+      }, 3000);
+    } catch (e) {
+      if (e && e.name !== 'NotFoundError') notice('连接主板失败：' + (e.message || e));
+    }
+  }
+
+  async function disconnect() {
+    var was = board.connected;
+    board.connected = false;
+    try { if (board.reader) await board.reader.cancel(); } catch (e) { /* already closed */ }
+    try { if (board.writer) board.writer.releaseLock(); } catch (e) { /* already released */ }
+    try { if (board.port) await board.port.close(); } catch (e) { /* unplugged */ }
+    board.port = board.reader = board.writer = null; board.last = null;
+    if (was) setBoardUi();
+  }
+
+  async function readLoop(port) {
+    var dec = new TextDecoder(), buf = '', reader = port.readable.getReader();
+    board.reader = reader;
+    try {
+      for (;;) {
+        var r = await reader.read();
+        if (r.done) break;
+        buf += dec.decode(r.value, { stream: true });
+        var i;
+        while ((i = buf.indexOf('\n')) >= 0) { onLine(buf.slice(0, i)); buf = buf.slice(i + 1); }
+        if (buf.length > 20000) buf = '';
+      }
+    } catch (e) { /* unplugged mid-read */ }
+    try { reader.releaseLock(); } catch (e) { /* ignore */ }
+    if (board.connected) { await disconnect(); notice('主板断开了。'); }
+  }
+
+  function onLine(line) {
+    line = line.trim();
+    if (line.charAt(0) !== '{') return;
+    var m;
+    try { m = JSON.parse(line); } catch (e) { return; }
+    var p = m.payload || {};
+    if (m.type === 'ack') {
+      board.busy = false;
+      if (p.ok === false && !board.warned) {
+        board.warned = true;
+        notice('主板不认识实验台的指令（' + (p.error || '') + '）。请先烧录 lab/firmware 里的固件。');
+      }
+    } else if (m.type === 'event' && p.key === 's' && Array.isArray(p.value) && p.value.length >= 16) {
+      var v = p.value, first = !board.last;
+      board.last = { dist: v[0], ax: v[1], ay: v[2], az: v[3], gx: v[4], gy: v[5], gz: v[6], knob: v[7],
+                     mask: v[8], presses: [v[9], v[10], v[11]], rms: v[12], toneA: v[13], toneB: v[14], pole: v[15] };
+      if (first) board.knob0 = v[7];
+    }
+  }
+
+  function sendLine(value) {
+    if (!board.connected || !board.writer) return;
+    board.busy = true; board.busyAt = performance.now() / 1000;
+    board.writer.write(enc.encode(JSON.stringify({ action: 'fx', value: value }) + '\n')).catch(function () { disconnect(); });
+  }
+
+  // One action per frame at most, carrying only what changed, and only once the
+  // board has acknowledged the previous one: a flood overflows its buffer.
+  function writeFrame(O, now) {
+    if (!board.connected) return;
+    if (board.busy && now - board.busyAt < 0.3) return;
+    var s = board.sent, tok = [], i;
+
+    var px = O.px.map(hexOf).join('');
+    if (px !== s.px) { tok.push('p' + px); s.px = px; }
+
+    var m = 0;
+    if (Math.abs(O.spin) > 0.02) m = Math.round(O.spin * 255);
+    else if (O.vib > 0.03) m = (Math.floor(now * 16) % 2 ? 1 : -1) * Math.round(120 + 135 * O.vib);   // reversing = buzz
+    if (m !== s.m) { tok.push('m' + m); s.m = m; }
+
+    // A plan that senses another board makes this one pole B: it hums 3750 Hz and listens
+    // for pole A's 3000 Hz, the mode a second board enters first. Its speaker is then busy.
+    var pole = O.beacon ? 2 : 0;
+    if (pole !== s.k) { tok.push('k' + pole); s.k = pole; s.tone = 0; }
+
+    if (pole) {
+      /* no tones: the speaker is humming */
+    } else if (O.beeps.length) {
+      tok.push('t' + Math.round(O.beeps[0].f) + ',' + Math.round(O.beeps[0].ms)); s.tone = -1; s.toneAt = now;
+    } else if (O.tone) {
+      var f = Math.round(O.tone.f);
+      if (f !== s.tone || now - s.toneAt > 0.15) { tok.push('t' + f + ',250'); s.tone = f; s.toneAt = now; }
+    } else if (O.noise > 0.1) {
+      if (now - (s.toneAt || 0) > 0.05) { tok.push('t' + Math.round(70 + Math.random() * 260) + ',60'); s.tone = -1; s.toneAt = now; }
+    } else if (O.clicks) {
+      tok.push('t2400,8'); s.tone = -1; s.toneAt = now;
+    } else if (s.tone > 0) { tok.push('t0,0'); s.tone = 0; }
+
+    var ring = O.ring ? hexOf(O.ring) : null;
+    if (ring && ring !== s.ring) { tok.push('r' + ring); s.ring = ring; }
+    for (i = 0; i < 2; i++) {
+      var b = O.btn[i] ? hexOf(O.btn[i]) : '000000';
+      if (b !== (s.btn || [])[i]) { tok.push('b' + (i + 1) + b); s.btn = s.btn || []; s.btn[i] = b; }
+    }
+    if (tok.length) sendLine(tok.join(';'));
+  }
+
+  // ----------------------------------------------------------- laptop sound
+  var audio = { ctx: null }, micOn = false, micLevel = 0;
+
+  function audioInit() {
+    if (audio.ctx) { if (audio.ctx.state === 'suspended') audio.ctx.resume(); return; }
+    var AC = window.AudioContext || window.webkitAudioContext;
+    if (!AC) return;
+    var ctx = audio.ctx = new AC();
+    audio.master = ctx.createGain(); audio.master.gain.value = 0.5; audio.master.connect(ctx.destination);
+    function voice() {
+      var o = ctx.createOscillator(), g = ctx.createGain();
+      o.type = 'sine'; g.gain.value = 0; o.connect(g); g.connect(audio.master); o.start();
+      return { o: o, g: g };
+    }
+    audio.v1 = voice(); audio.v2 = voice(); audio.v3 = voice();
+    var buf = ctx.createBuffer(1, ctx.sampleRate * 2, ctx.sampleRate), data = buf.getChannelData(0);
+    for (var i = 0; i < data.length; i++) data[i] = Math.random() * 2 - 1;
+    var src = ctx.createBufferSource(), lp = ctx.createBiquadFilter();
+    src.buffer = buf; src.loop = true; lp.type = 'lowpass'; lp.frequency.value = 900;
+    audio.ng = ctx.createGain(); audio.ng.gain.value = 0;
+    src.connect(lp); lp.connect(audio.ng); audio.ng.connect(audio.master); src.start();
+  }
+
+  function blip(f, ms, vol, type) {
+    var ctx = audio.ctx, t = ctx.currentTime, o = ctx.createOscillator(), g = ctx.createGain();
+    o.type = type || 'sine'; o.frequency.value = clamp(f, 30, 8000);
+    g.gain.setValueAtTime(vol, t);
+    g.gain.exponentialRampToValueAtTime(0.0001, t + ms / 1000);
+    o.connect(g); g.connect(audio.master); o.start(t); o.stop(t + ms / 1000 + 0.02);
+  }
+
+  function audioFrame(O) {
+    if (!audio.ctx) return;
+    var t = audio.ctx.currentTime, on = $('soundOn').checked, i;
+    function set(v, tone) {
+      v.g.gain.setTargetAtTime(on && tone ? tone.vol * 0.5 : 0, t, 0.02);
+      if (tone) v.o.frequency.setTargetAtTime(clamp(tone.f, 30, 8000), t, 0.015);
+    }
+    set(audio.v1, O.tone); set(audio.v2, O.tone2);
+    // The laptop standing in for a second board: pole A's tone, quiet.
+    audio.v3.o.frequency.value = 3000;
+    audio.v3.g.gain.setTargetAtTime($('emitBeacon').checked ? 0.06 : 0, t, 0.05);
+    audio.ng.gain.setTargetAtTime(on ? O.noise * 0.9 : 0, t, 0.03);
+    if (!on) return;
+    for (i = 0; i < O.beeps.length; i++) blip(O.beeps[i].f, O.beeps[i].ms, 0.3);
+    for (i = 0; i < Math.min(O.clicks, 3); i++) blip(1700 + Math.random() * 500, 14, 0.25, 'square');
+  }
+
+  async function micStart() {
+    if (micOn) return;
+    try {
+      var stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      audioInit();
+      audio.an = audio.ctx.createAnalyser(); audio.an.fftSize = 1024;
+      audio.ctx.createMediaStreamSource(stream).connect(audio.an);
+      audio.micBuf = new Float32Array(1024);
+      audio.stream = stream; micOn = true;
+    } catch (e) {
+      $('useMic').checked = false;
+      notice('用不了电脑麦克风（' + (e.name || e) + '）。可以改用“声音”滑块。');
+    }
+  }
+  function micStop() {
+    if (audio.stream) audio.stream.getTracks().forEach(function (tr) { tr.stop(); });
+    audio.stream = null; audio.an = null; micOn = false; micLevel = 0;
+  }
+  function micRead() {
+    if (!micOn || !audio.an) return;
+    audio.an.getFloatTimeDomainData(audio.micBuf);
+    var s = 0;
+    for (var i = 0; i < audio.micBuf.length; i++) s += audio.micBuf[i] * audio.micBuf[i];
+    var lv = clamp(Math.sqrt(s / audio.micBuf.length) * 5, 0, 1);
+    micLevel = lv > micLevel ? lv : micLevel * 0.85 + lv * 0.15;
+  }
+
+  // -------------------------------------------------------------- inputs
+  function rawInputs(now) {
+    var r, L = board.connected ? board.last : null;
+    if (L) {
+      r = { dist: L.dist, ax: L.ax, ay: L.ay, az: L.az, gx: L.gx, gy: L.gy, gz: L.gz };
+      r.knob = L.knob - board.knob0 + sim.knob;
+      r.down = sim.down.map(function (d, i) { return d || !!(L.mask & (1 << i)); });
+      r.presses = sim.presses.map(function (n, i) { return n + L.presses[i]; });
+      r.mic = clamp(L.rms / 3000, 0, 1);              // rough: speech at arm's length is about half scale
+      // Listen for the pole this board is not: its own tone is always loud.
+      r.beacon = L.pole === 1 ? L.toneB : L.pole === 2 ? L.toneA : Math.max(L.toneA, L.toneB);
+    } else {
+      r = simInputs(now);
+      r.knob = sim.knob; r.down = sim.down.slice(); r.presses = sim.presses.slice();
+      r.mic = micOn ? micLevel : +$('sMic').value / 100;
+    }
+    return r;
+  }
+
+  // -------------------------------------------------------------- render
+  var cells = [], readNodes = [], readKey = '';
+  var COLORS = ['#ffb300', '#4fc3f7', '#ff6e6e', '#7ee081', '#c58cff'];
+  var chart = { series: {}, order: [], n: 0 };
+
+  function fmt(r) {
+    if (typeof r.value !== 'number') return String(r.value);
+    return isFinite(r.value) ? r.value.toFixed(r.digits) : '—';
+  }
+
+  function render(O, raw, now) {
+    var i, I = O.inputs;
+    for (i = 0; i < 9; i++) {
+      var c = O.px[i], lum = Math.max(c[0], c[1], c[2]);
+      cells[i].style.background = lum > 0 ? screenColor(c) : '#0b0d10';
+      cells[i].style.boxShadow = lum > 12 ? '0 0 ' + Math.round(8 + lum / 9) + 'px ' + screenColor(c) : 'none';
+    }
+    var j = O.vib > 0.03 ? O.vib * 7 : 0;
+    $('grid').style.transform = j ? 'translate(' + ((Math.random() * 2 - 1) * j).toFixed(1) + 'px,' + ((Math.random() * 2 - 1) * j).toFixed(1) + 'px)' : '';
+    $('banner').textContent = O.msg || (O.errors.length ? '效果出错：' + O.errors[0] : '');
+
+    $('beakerWrap').hidden = !O.beaker;
+    if (O.beaker) $('beaker').style.backgroundColor = 'rgb(' + O.beaker.map(Math.round).join(',') + ')';
+
+    var spinning = Math.abs(O.spin) > 0.02, mv = spinning ? Math.abs(O.spin) : O.vib;
+    $('motorBar').style.width = Math.round(mv * 100) + '%';
+    $('motorTxt').textContent = mv < 0.03 ? '停' : (spinning ? '转动 ' : '震动 ') + Math.round(mv * 100) + '%';
+    $('toneBar').style.width = Math.round((O.tone ? O.tone.vol : O.noise) * 100) + '%';
+    $('toneTxt').textContent = O.tone ? Math.round(O.tone.f) + ' Hz' : O.noise > 0.05 ? '噪声' : '静音';
+
+    for (i = 0; i < 2; i++) {
+      var b = $('b' + (i + 1));
+      b.style.borderColor = O.btn[i] ? screenColor(O.btn[i]) : '';
+      b.classList.toggle('down', !!I.down[i + 1]);
+    }
+    $('kpress').style.borderColor = O.ring ? screenColor(O.ring) : '';
+    $('kpress').classList.toggle('down', !!I.down[3]);
+    $('kval').textContent = I.knob;
+
+    var key = O.reads.map(function (r) { return r.label; }).join('|');
+    if (key !== readKey) {
+      readKey = key; readNodes = [];
+      var box = $('reads'); box.textContent = '';
+      O.reads.forEach(function (r) {
+        var d = el('div', 'read'), v = el('b'), u = el('small');
+        d.appendChild(el('span', null, r.label)); d.appendChild(v); d.appendChild(u);
+        box.appendChild(d); readNodes.push([v, u]);
+      });
+    }
+    O.reads.forEach(function (r, k) { readNodes[k][0].textContent = fmt(r); readNodes[k][1].textContent = r.unit; });
+
+    $('oDist').textContent = I.dist == null ? '无目标' : Math.round(I.dist) + ' mm';
+    $('oRoll').textContent = I.roll.toFixed(0) + '°';
+    $('oPitch').textContent = I.pitch.toFixed(0) + '°';
+    $('oSpin').textContent = I.gyro.toFixed(0) + ' °/s';
+    $('oMic').textContent = Math.round(I.mic * 100) + ' %';
+    $('oBeacon').textContent = Math.round(I.beacon * 100) + ' %';
+    if (board.connected && board.last) {                // sliders follow the real sensors
+      $('sDist').value = I.dist == null ? 1500 : I.dist;
+      $('sRoll').value = I.roll; $('sPitch').value = I.pitch; $('sSpin').value = I.gyro;
+      $('sMic').value = Math.round(I.mic * 100); $('sBeacon').value = Math.round(I.beacon * 100);
+    } else if (micOn) $('sMic').value = Math.round(I.mic * 100);
+
+    chart.n++;
+    if (chart.n % 3 === 0) {                            // 10 points a second
+      Object.keys(O.plots).forEach(function (name) {
+        if (!chart.series[name]) { chart.series[name] = []; chart.order.push(name); }
+        chart.series[name].push([now, O.plots[name]]);
+      });
+      drawChart(now);
+    }
+  }
+
+  function drawChart(now) {
+    var cv = $('chart'), g = cv.getContext('2d'), W = cv.width, H = cv.height, span = 20, legend = [];
+    g.clearRect(0, 0, W, H);
+    g.strokeStyle = '#2a303a'; g.lineWidth = 1;
+    for (var k = 1; k < 4; k++) { g.beginPath(); g.moveTo(0, H * k / 4); g.lineTo(W, H * k / 4); g.stroke(); }
+    chart.order.forEach(function (name, idx) {
+      var pts = chart.series[name];
+      while (pts.length && pts[0][0] < now - span) pts.shift();
+      if (!pts.length) return;
+      var lo = Infinity, hi = -Infinity, i;
+      for (i = 0; i < pts.length; i++) { lo = Math.min(lo, pts[i][1]); hi = Math.max(hi, pts[i][1]); }
+      if (hi - lo < 1e-9) { hi += 1; lo -= 1; }
+      var pad = (hi - lo) * 0.1, color = COLORS[idx % COLORS.length];
+      g.strokeStyle = color; g.lineWidth = 2; g.beginPath();
+      for (i = 0; i < pts.length; i++) {
+        var x = W - (now - pts[i][0]) / span * W, y = H - (pts[i][1] - lo + pad) / (hi - lo + 2 * pad) * H;
+        if (i) g.lineTo(x, y); else g.moveTo(x, y);
+      }
+      g.stroke();
+      legend.push([color, name + '：' + pts[pts.length - 1][1].toFixed(2) + '（' + lo.toFixed(2) + ' ~ ' + hi.toFixed(2) + '）']);
+    });
+    var lg = $('legend'), keyNow = legend.map(function (l) { return l[1]; }).join('|');
+    if (lg.dataset.key !== keyNow) {
+      lg.dataset.key = keyNow; lg.textContent = '';
+      legend.forEach(function (l) {
+        var s = el('span'), sw = el('i'); sw.style.background = l[0];
+        s.appendChild(sw); s.appendChild(document.createTextNode(l[1])); lg.appendChild(s);
+      });
+      if (!legend.length) lg.textContent = '这个实验没有图像';
+    }
+  }
+
+  // ---------------------------------------------------------------- plan
+  var CONTROL = { button1: '按钮 1', button2: '按钮 2', button3: '按下旋钮', knob: '转动旋钮',
+                  distance: '距离', beacon: '另一块主板', tilt: '倾斜', shake: '晃动', mic: '声音' };
+  var SUBJECT = { physics: '物理', chemistry: '化学', both: '物理 + 化学' };
+  var SOURCE = { claude: 'Claude 规划', offline: '内置实验（未连接 Claude）', preset: '内置实验' };
+
+  function list(parent, title, items, ordered) {
+    if (!items || !items.length) return;
+    parent.appendChild(el('h3', null, title));
+    var l = el(ordered ? 'ol' : 'ul');
+    items.forEach(function (s) { l.appendChild(el('li', null, s)); });
+    parent.appendChild(l);
+  }
+
+  function planUsesMic(p) {
+    return (p.effects || []).some(function (e) {
+      var q = e.params || {};
+      return e.effect === 'sound_meter' || q.blow_out === true ||
+        Object.keys(q).some(function (k) { return q[k] === 'mic'; });
+    });
+  }
+
+  function renderPlan(p, source) {
+    var box = $('planBody');
+    box.className = ''; box.textContent = '';
+    box.appendChild(el('h2', 'title', p.title));
+    var tags = el('div', 'tags');
+    tags.appendChild(el('span', null, SUBJECT[p.subject] || p.subject));
+    tags.appendChild(el('span', null, SOURCE[source] || source));
+    box.appendChild(tags);
+    if (p.summary) box.appendChild(el('p', null, p.summary));
+    if (p.honesty) box.appendChild(el('p', 'honesty', p.honesty));
+    list(box, '摆放', p.setup, true);
+
+    var roles = (p.controls || []).slice();
+    if (roles.length || (p.reagents || []).length) {
+      box.appendChild(el('h3', null, '操作'));
+      var dl = el('dl', 'controls');
+      (p.reagents || []).forEach(function (r) {
+        var dd = el('dd'), sw = el('i', 'swatch');
+        sw.style.background = r.flame_color || r.color;
+        dd.appendChild(sw); dd.appendChild(document.createTextNode(r.name));
+        dl.appendChild(el('dt', null, CONTROL['button' + r.button])); dl.appendChild(dd);
+      });
+      var taken = (p.reagents || []).map(function (r) { return 'button' + r.button; });
+      roles.forEach(function (c) {
+        if (taken.indexOf(c.control) >= 0) return;
+        dl.appendChild(el('dt', null, CONTROL[c.control] || c.control)); dl.appendChild(el('dd', null, c.role));
+      });
+      box.appendChild(dl);
+    }
+    list(box, '课堂步骤', p.steps, true);
+    if (p.explanation) { box.appendChild(el('h3', null, '原理')); box.appendChild(el('p', null, p.explanation)); }
+    list(box, '讨论', p.questions, false);
+
+    var det = el('details');
+    det.appendChild(el('summary', null, '技术细节：用到的效果'));
+    (p.effects || []).forEach(function (e) {
+      var line = el('p');
+      line.appendChild(el('b', null, e.effect));
+      line.appendChild(document.createTextNode(e.gate && e.gate !== 'always' ? '（' + e.gate + '）' : ''));
+      if (e.why) line.appendChild(document.createTextNode(' ' + e.why));
+      line.appendChild(el('br'));
+      line.appendChild(el('code', null, JSON.stringify(e.params || {})));
+      det.appendChild(line);
+    });
+    box.appendChild(det);
+
+    // Labels under the on-screen buttons.
+    for (var i = 1; i <= 3; i++) {
+      var text = '';
+      (p.reagents || []).forEach(function (r) { if (r.button === i) text = r.name; });
+      if (!text) roles.forEach(function (c) { if (c.control === 'button' + i) text = c.role; });
+      if (!text && i === 3) roles.forEach(function (c) { if (c.control === 'knob') text = c.role; });
+      $('l' + i).textContent = text || (i === 3 ? '旋钮（按下 = 按钮 3）' : '');
+    }
+  }
+
+  function loadPlan(p, source) {
+    plan = p;
+    eng.load(p);
+    sim.knob = 0;
+    if (board.last) board.knob0 = board.last.knob;
+    chart.series = {}; chart.order = []; readKey = ''; $('reads').textContent = '';
+    renderPlan(p, source);
+    if (planUsesMic(p) && !micOn && !board.connected) { $('useMic').checked = true; micStart(); }
+    if ($('speak').checked && p.spoken_reply && window.speechSynthesis) {
+      var u = new SpeechSynthesisUtterance(p.spoken_reply);
+      u.lang = $('lang').value;
+      window.speechSynthesis.cancel(); window.speechSynthesis.speak(u);
+    }
+  }
+
+  function setBusy(on) {
+    busy = on;
+    $('go').disabled = on;
+    $('go').textContent = on ? 'Claude 正在规划…' : '生成实验';
+    if (on) $('banner').textContent = '';
+  }
+
+  async function submit() {
+    var text = $('text').value.trim();
+    if (!text || busy) return;
+    audioInit(); setBusy(true); notice('');
+    try {
+      var res = await fetch('/api/plan', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ text: text, current: plan })
+      });
+      var data = await res.json();
+      if (data.error || data.notice) notice(data.error || data.notice);
+      if (data.plan) loadPlan(data.plan, data.source);
+    } catch (e) {
+      notice('请求失败：' + (e.message || e) + '。服务还在运行吗？');
+    } finally { setBusy(false); }
+  }
+
+  async function loadPreset(id) {
+    audioInit(); notice('');
+    try {
+      var data = await (await fetch('/api/preset/' + encodeURIComponent(id))).json();
+      if (data.plan) loadPlan(data.plan, data.source); else notice(data.error || '加载失败');
+    } catch (e) { notice('加载失败：' + (e.message || e)); }
+  }
+
+  // --------------------------------------------------------------- voice
+  var SR = window.SpeechRecognition || window.webkitSpeechRecognition, rec = null, listening = false, heard = '';
+
+  function setListening(on) {
+    listening = on;
+    $('mic').setAttribute('aria-pressed', on ? 'true' : 'false');
+    $('micLabel').textContent = on ? '正在听… 说完后再按一下' : '按一下，说出实验';
+  }
+
+  function toggleListen() {
+    audioInit();
+    if (!SR) { notice('这个浏览器不支持语音识别。请用 Chrome 或 Edge，或直接在下面打字。'); return; }
+    if (listening) { rec.stop(); return; }
+    if (window.speechSynthesis) window.speechSynthesis.cancel();
+    rec = new SR();
+    rec.lang = $('lang').value; rec.interimResults = true; rec.continuous = false;
+    heard = '';
+    rec.onresult = function (ev) {
+      var s = '';
+      for (var i = 0; i < ev.results.length; i++) s += ev.results[i][0].transcript;
+      heard = s; $('text').value = s;
+    };
+    rec.onerror = function (ev) {
+      if (ev.error === 'not-allowed' || ev.error === 'service-not-allowed') notice('没有麦克风权限：请在浏览器地址栏里允许使用麦克风。');
+      else if (ev.error === 'network') notice('语音识别需要联网（浏览器把录音发给它自己的识别服务）。可以直接打字。');
+      else if (ev.error !== 'no-speech' && ev.error !== 'aborted') notice('语音识别出错：' + ev.error);
+    };
+    rec.onend = function () { setListening(false); if (heard.trim()) submit(); };
+    try { rec.start(); setListening(true); } catch (e) { notice('无法开始语音识别：' + (e.message || e)); }
+  }
+
+  // ---------------------------------------------------------------- loop
+  function frame() {
+    var now = performance.now() / 1000;
+    micRead();
+    var raw = rawInputs(now), O = eng.tick(raw, now);
+    render(O, raw, now);
+    audioFrame(O);
+    writeFrame(O, now);
+  }
+
+  // ---------------------------------------------------------------- wire
+  function hold(node, i) {
+    node.addEventListener('pointerdown', function (e) { e.preventDefault(); press(i); });
+    ['pointerup', 'pointerleave', 'pointercancel'].forEach(function (ev) { node.addEventListener(ev, function () { release(i); }); });
+  }
+
+  async function start() {
+    var grid = $('grid');
+    for (var i = 0; i < 9; i++) { var c = el('i'); grid.appendChild(c); cells.push(c); }
+    hold($('b1'), 0); hold($('b2'), 1); hold($('kpress'), 2);
+    $('kup').addEventListener('click', function () { sim.knob++; audioInit(); });
+    $('kdown').addEventListener('click', function () { sim.knob--; audioInit(); });
+    $('doShake').addEventListener('click', function () { sim.shakeUntil = performance.now() / 1000 + 0.25; });
+    $('doFall').addEventListener('click', function () { sim.fallUntil = performance.now() / 1000 + 0.3; });
+    $('useMic').addEventListener('change', function () { if (this.checked) micStart(); else micStop(); });
+    $('empty').addEventListener('click', function () { eng.resetLab(); });
+    $('mic').addEventListener('click', toggleListen);
+    $('go').addEventListener('click', submit);
+    $('connect').addEventListener('click', connect);
+    $('text').addEventListener('keydown', function (e) {
+      if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); submit(); }
+    });
+    if (navigator.serial) navigator.serial.addEventListener('disconnect', function (e) {
+      if (board.port && e.target === board.port) { disconnect(); notice('主板断开了。'); }
+    });
+
+    var KEYS = { '1': 0, '2': 1, '3': 2, ' ': 2 };
+    function typing(e) { return /^(TEXTAREA|INPUT|SELECT)$/.test(e.target.tagName); }
+    document.addEventListener('keydown', function (e) {
+      if (typing(e) || e.ctrlKey || e.metaKey || e.altKey) return;
+      if (e.key in KEYS) { e.preventDefault(); if (!e.repeat) press(KEYS[e.key]); }
+      else if (e.key === 'ArrowRight') { e.preventDefault(); sim.knob++; }
+      else if (e.key === 'ArrowLeft') { e.preventDefault(); sim.knob--; }
+    });
+    document.addEventListener('keyup', function (e) { if (e.key in KEYS) release(KEYS[e.key]); });
+
+    if (!SR) $('micLabel').textContent = '此浏览器不支持语音，请打字';
+    setBoardUi();
+
+    var catalog = { effects: [] };
+    try {
+      var data = await (await fetch('/api/catalog')).json();
+      catalog = data.catalog;
+      data.presets.forEach(function (p) {
+        var b = el('button', p.subject, p.title);
+        b.type = 'button';
+        b.addEventListener('click', function () { loadPreset(p.id); });
+        $('chips').appendChild(b);
+      });
+    } catch (e) { notice('读不到效果目录：服务还在运行吗？'); }
+    eng = window.LabEngine.create(catalog);
+    setInterval(frame, 33);
+  }
+
+  start();
+})();

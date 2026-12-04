@@ -1,0 +1,7 @@
+__pycache__/
+*.pyc
+.pytest_cache/
+firmware/build/
+firmware/AGENTS.md
+firmware/CLAUDE.md
+.env

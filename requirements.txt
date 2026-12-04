@@ -1,0 +1,7 @@
+anthropic>=2.17
+starlette>=1.0
+uvicorn>=0.30
+# Flashing the board (once):  atech upload firmware
+atech>=1.0.0a16
+# Tests only: runs the page's JavaScript without a browser
+quickjs>=1.19
