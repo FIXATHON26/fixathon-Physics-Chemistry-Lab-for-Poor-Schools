@@ -118,6 +118,11 @@ experiment that moves with the student's hands, big readouts and a live chart.
   cycle far from the others (more than 3 robust standard deviations from the median) is
   dropped. The motion sensor's scale ends at ±2 g and ±250 °/s (SDK documentation): a
   reading at the end is shown as "clipped", not as a measurement.
+- **Everyone gets a turn.** One board serves a group, so the jobs rotate: type the group's
+  names once under "Who does what" and every turn (and every recorded trial) moves the
+  board to the next child: hands, reader, scribe, checker. The notebook notes whose
+  hands did each trial. **Projector** (top right) hides the list and the sliders and
+  makes the drawing, readouts and steps big enough for the back of the room.
 - **The firmware is flashed once.** After that the page drives the board, so a new
   experiment starts in seconds and never needs a re-flash.
 - **No board?** The page simulates one: sliders for the sensors, keys 1 / 2 / 3 for
