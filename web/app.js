@@ -72,16 +72,29 @@
 
   // --------------------------------------------------------------- board
   var board = { port: null, reader: null, writer: null, connected: false, last: null, knob0: 0,
-                busy: false, busyAt: 0, sent: {}, warned: false };
+                busy: false, busyAt: 0, sent: {}, warned: false, link: null };
   var enc = new TextEncoder();
 
+  // What the page knows about the line from the board: its clock, when lines arrived, and whether
+  // the lines are live yet (see onLine). `raw` is the board's last millis(), `dev` the same time in
+  // seconds counted on from the first line, `host` when the last line arrived.
+  var UINT32 = 4294967296;
+  function newLink() { return { raw: null, dev: 0, host: 0, live: false, hostGaps: [], devGaps: [], silent: false }; }
+  var GAP_HISTORY = 64;                                  // intervals kept to learn the usual one
+  // How long a wait must be before it is not an ordinary interval: longer than the longest recent one
+  // by a whole median interval, i.e. at least one more line than usual is missing.
+  function silentAfter(gaps) { return Math.max.apply(null, gaps) + window.LabEngine.median(gaps); }
+  function remember(gaps, g) { gaps.push(g); if (gaps.length > GAP_HISTORY) gaps.shift(); }
+  function boardLive() { return board.connected && !!board.last && !board.link.silent; }
+
   function setBoardUi() {
-    $('boardState').textContent = board.connected ? 'Board connected' : 'Simulator';
-    $('boardState').className = 'pill' + (board.connected ? ' on' : '');
+    var silent = board.connected && board.link && board.link.silent;
+    $('boardState').textContent = silent ? 'Board silent' : board.connected ? 'Board connected' : 'Simulator';
+    $('boardState').className = 'pill' + (board.connected && !silent ? ' on' : '');
     $('connect').textContent = board.connected ? 'Disconnect board' : 'Connect board';
-    $('sensorMode').textContent = board.connected ? '(from the board)' : '(simulated: drag the sliders)';
+    $('sensorMode').textContent = boardLive() ? '(from the board)' : '(simulated: drag the sliders)';
     ['sDist', 'sRoll', 'sPitch', 'sSpin'].forEach(function (id) {
-      $(id).parentNode.classList.toggle('live', board.connected);
+      $(id).parentNode.classList.toggle('live', boardLive());
     });
   }
 
@@ -98,6 +111,7 @@
       board.port = port;
       board.writer = port.writable.getWriter();
       board.connected = true; board.last = null; board.sent = {}; board.busy = false; board.warned = false;
+      board.link = newLink(); eng.restartTiming();
       setBoardUi(); notice('');
       readLoop(port);
       setTimeout(function () {
@@ -117,6 +131,7 @@
     try { if (board.writer) board.writer.releaseLock(); } catch (e) { /* already released */ }
     try { if (board.port) await board.port.close(); } catch (e) { /* unplugged */ }
     board.port = board.reader = board.writer = null; board.last = null;
+    eng.restartTiming();
     if (was) setBoardUi();
   }
 
@@ -150,10 +165,44 @@
         notice('The board does not know the lab commands (' + (p.error || '') + '). Flash the firmware first: atech upload firmware.');
       }
     } else if (m.type === 'event' && p.key === 's' && Array.isArray(p.value) && p.value.length >= 12) {
-      var v = p.value, first = !board.last;
+      var v = p.value;
+      if (v.length < 14) {
+        if (!board.warned) { board.warned = true; notice('The board runs older firmware that sends no clock. Flash the firmware again: atech upload firmware.'); }
+        return;
+      }
+      var L = board.link, at = performance.now() / 1000;
+      var step = L.raw == null ? 0 : (v[13] - L.raw + UINT32) % UINT32;     // forward, across a wrap of the 32-bit clock
+      if (L.raw != null && step === 0) return;                              // the same line twice
+      if (step >= UINT32 / 2) {                                             // the clock went backwards: the board restarted
+        L = board.link = newLink(); board.last = null; eng.restartTiming(); step = 0;
+      }
+      var first = L.raw == null, devGap = step / 1000, hostGap = first ? 0 : at - L.host;
+      L.raw = v[13]; L.dev += devGap; L.host = at;
+      if (!L.live) {
+        // Opening the port replays the lines the board buffered meanwhile, all at once. They arrive
+        // faster than the board sent them; the first line that had to wait for the board is live.
+        if (first || hostGap < devGap) return;
+        L.live = true; eng.restartTiming();
+      } else {
+        if (L.devGaps.length && devGap > silentAfter(L.devGaps)) eng.restartTiming();    // lines were lost
+        if (L.silent) { L.silent = false; eng.restartTiming(); setBoardUi(); notice(''); }
+      }
+      if (!L.hostGaps.length || hostGap <= silentAfter(L.hostGaps)) remember(L.hostGaps, hostGap);
+      if (!L.devGaps.length || devGap <= silentAfter(L.devGaps)) remember(L.devGaps, devGap);
+      var firstLive = !board.last;
       board.last = { dist: v[0], ax: v[1], ay: v[2], az: v[3], gx: v[4], gy: v[5], gz: v[6], knob: v[7],
-                     mask: v[8], presses: [v[9], v[10], v[11]] };
-      if (first) board.knob0 = v[7];
+                     mask: v[8], presses: [v[9], v[10], v[11]], dev: L.dev };
+      if (firstLive) board.knob0 = v[7];
+    }
+  }
+
+  // No line for longer than any recent interval allows: the last reading is old, not live.
+  function watchBoard(now) {
+    var L = board.link;
+    if (!board.connected || !L || !L.live || !L.hostGaps.length || L.silent) return;
+    if (now - L.host > silentAfter(L.hostGaps)) {
+      L.silent = true; eng.restartTiming(); setBoardUi();
+      notice('Board silent: no data from the board. The page is using the simulator until it speaks again. Check the cable.');
     }
   }
 
@@ -292,9 +341,9 @@
 
   // -------------------------------------------------------------- inputs
   function rawInputs(now) {
-    var r, L = board.connected ? board.last : null;
+    var r, L = boardLive() ? board.last : null;
     if (L) {
-      r = { dist: L.dist, ax: L.ax, ay: L.ay, az: L.az, gx: L.gx, gy: L.gy, gz: L.gz };
+      r = { dist: L.dist, ax: L.ax, ay: L.ay, az: L.az, gx: L.gx, gy: L.gy, gz: L.gz, dev: L.dev };
       r.knob = L.knob - board.knob0 + sim.knob;
       r.down = sim.down.map(function (d, i) { return d || !!(L.mask & (1 << i)); });
       r.presses = sim.presses.map(function (n, i) { return n + L.presses[i]; });
@@ -313,7 +362,8 @@
 
   function fmt(r) {
     if (typeof r.value !== 'number') return String(r.value);
-    return isFinite(r.value) ? r.value.toFixed(r.digits) : '—';
+    if (!isFinite(r.value)) return '—';
+    return r.value.toFixed(r.digits) + (r.err != null ? ' ± ' + r.err.toFixed(r.digits) : '');
   }
 
   function render(O, raw, now) {
@@ -374,7 +424,7 @@
     $('oPitch').textContent = I.pitch.toFixed(0) + '°';
     $('oSpin').textContent = I.gyro.toFixed(0) + ' °/s';
     $('oMic').textContent = Math.round(I.mic * 100) + ' %';
-    if (board.connected && board.last) {                // sliders follow the real sensors
+    if (boardLive()) {                // sliders follow the real sensors
       $('sDist').value = I.dist == null ? 1500 : I.dist;
       $('sRoll').value = I.roll; $('sPitch').value = I.pitch; $('sSpin').value = I.gyro;
     }
@@ -539,7 +589,7 @@
     }
     var m = r.value, d = m - pred.value, u = pred.q.unit ? ' ' + pred.q.unit : '';
     var tr = el('tr');
-    [String(++pred.trials), pred.value + u, m.toFixed(r.digits) + (r.unit ? ' ' + r.unit : ''),
+    [String(++pred.trials), pred.value + u, fmt(r) + (r.unit ? ' ' + r.unit : ''),
      (d >= 0 ? '+' : '') + d.toFixed(r.digits) + u + (m !== 0 ? ' (' + (d / Math.abs(m) * 100 >= 0 ? '+' : '') + (d / Math.abs(m) * 100).toFixed(0) + '%)' : '')
     ].forEach(function (c) { tr.appendChild(el('td', null, c)); });
     $('predRows').appendChild(tr); $('predBook').hidden = false;
@@ -769,6 +819,7 @@
   function frame() {
     var now = performance.now() / 1000;
     micRead();
+    watchBoard(now);
     var raw = rawInputs(now), O = eng.tick(raw, now);
     render(O, raw, now);
     audioFrame(O);

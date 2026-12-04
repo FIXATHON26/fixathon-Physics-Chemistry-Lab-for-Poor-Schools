@@ -108,6 +108,16 @@ experiment that moves with the student's hands, big readouts and a live chart.
   notebook beside the prediction, with the difference, and the class discusses why
   they differ. (The predict / record / compare loop and the per-readout tags are ideas
   from [TOGETHER Science](https://github.com/FIXATHON26/TOGETHER-Science).)
+- **The board's own clock.** Each telemetry line ends with the board's `millis()`. A
+  period or a fall time is timed with it, not with when the line reached the laptop. The
+  lines the board buffered before the port opened arrive all at once; the page drops
+  them (lines arriving faster than the board sent them), tells a restart (clock goes
+  backwards) from a wrap of the 32-bit counter, and shows "Board silent" when no line comes
+  for longer than any recent interval allows. A period is shown as mean ± uncertainty
+  (standard error of the cycles, one significant figure), after at least three cycles; a
+  cycle far from the others (more than 3 robust standard deviations from the median) is
+  dropped. The motion sensor's scale ends at ±2 g and ±250 °/s (SDK documentation): a
+  reading at the end is shown as "clipped", not as a measurement.
 - **The firmware is flashed once.** After that the page drives the board, so a new
   experiment starts in seconds and never needs a re-flash.
 - **No board?** The page simulates one: sliders for the sensors, keys 1 / 2 / 3 for
@@ -134,7 +144,10 @@ Left in the box: the microphone and the temperature sensor (no ports left), the 
 button, three motors, two light grids. Loudness and blowing out the flame use the
 laptop's microphone. With an expansion board the microphone and temperature sensor
 could come back, but the SDK (`atech` 1.0.0a16) has no expansion board in its
-catalogue yet, so the firmware cannot address one.
+catalogue yet, so the firmware cannot address one. The temperature sensor also cannot be
+used for another reason: the distance sensor and the motion sensor already take the
+ESP32-S3's two hardware I2C controllers (source: TOGETHER Science,
+`firmware/stream-tof/modules/distance_sensor/module.yaml`; documented, not measured here).
 
 ### Chemistry: pick, shake, pour
 
@@ -232,6 +245,13 @@ credentials at hand:
   starts a pour and how a real shake reads; how fast the small screen redraws over
   the serial link; how strong the buzz is. The motor needs an off-centre weight on
   its shaft (a blob of hot glue, a bent paperclip): add one.
+- **The distance sensor's real update rate.** 30 Hz at 4 × 4 is the SDK's documented
+  figure, not measured here; TOGETHER Science measured the stock firmware at 2 Hz on a
+  10-port board.
+- **The connect backlog on Web Serial.** The burst of buffered lines was seen in a
+  recording made over an HTTP recorder (TOGETHER Science), not yet over Web Serial; the
+  page's way of detecting it, the board clock against arrival times, is tested on
+  made-up lines only.
 - **In a real browser.** Layout, Web Serial, and the teachers' speech input.
 - **A live Claude request.** The request code follows the SDK's documented shapes and
   its fallback path is tested, but no plan has come back from the API yet.
