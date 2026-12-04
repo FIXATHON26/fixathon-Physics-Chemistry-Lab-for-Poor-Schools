@@ -1098,27 +1098,50 @@
   var COIL_CM = 4;                                     // coil radius
   var RING = [0, 1, 2, 5, 8, 7, 6, 3];                 // the grid's edge, clockwise
   function fluxPerTurn(dcm) { var a2 = COIL_CM * COIL_CM; return Math.pow(a2 / (dcm * dcm + a2), 1.5); }
+  var FLIP_S = 0.5;                                    // how long turning the magnet round takes (animation)
+  var SPEED_S = 0.5;                                   // the speed is the slope of the readings over this long
+  // The slope of distance against time over the readings in win ([t, mm]), in mm/s, with its standard
+  // error from the scatter about the line; null with too few readings to tell the scatter from a line.
+  function slope(win) {
+    var n = win.length, tm = 0, dm = 0, stt = 0, std = 0, res = 0, i;
+    if (n < 3) return null;
+    for (i = 0; i < n; i++) { tm += win[i][0] / n; dm += win[i][1] / n; }
+    for (i = 0; i < n; i++) { stt += Math.pow(win[i][0] - tm, 2); std += (win[i][0] - tm) * (win[i][1] - dm); }
+    if (!(stt > 0)) return null;
+    var b = std / stt;
+    for (i = 0; i < n; i++) res += Math.pow(win[i][1] - dm - b * (win[i][0] - tm), 2);
+    return { b: b, se: Math.sqrt(res / (n - 2) / stt) };
+  }
   impl.induction = function (F) {
     var p = F.p, st = F.st, I = F.I, O = F.O, i;
-    var turns = Math.max(0, p.turns + I.knob * p.turns_per_click);
-    if (st.pole == null) { st.pole = 1; st.ang = 0; st.chase = 0; st.hist = []; }
+    var turns = Math.max(F.spec.turns.min, p.turns + I.knob * p.turns_per_click);
+    if (st.pole == null) { st.pole = 1; st.ang = 0; st.chase = 0; st.hist = []; st.win = []; st.flip = 1; }
     if (p.flip_button && I.press[p.flip_button]) {
+      // Turned round over FLIP_S; pressed again half way, it turns back from where it is.
+      st.flipT = F.t - (1 - st.flip) * FLIP_S;
       st.pole = -st.pole;
       F.say('Magnet turned round: ' + (st.pole > 0 ? 'N' : 'S') + ' pole toward the coil', 3);
     }
-    var phi = 0, rate = 0, cur, speed = 0;           // flux per turn; its rate of change per second
+    st.flip = st.flipT == null ? 1 : clamp((F.t - st.flipT) / FLIP_S, 0, 1);
+    var flipping = st.flip < 1;
+    // The pole toward the coil as the magnet turns: the component of its N end along the axis, -1 to +1.
+    var pe = -st.pole * Math.cos(Math.PI * st.flip), dpe = flipping ? st.pole * Math.PI / FLIP_S * Math.sin(Math.PI * st.flip) : 0;
+    var phi = 0, rate = 0, gain = 0, speed = 0;      // flux per turn of the facing pole; its rate of change per second
     if (p.motion === 'distance') {
-      // A reading that appears or jumps (a hand entering the beam) is not motion: sit out the smoothing.
-      if (I.dist == null || st.d == null || Math.abs(I.dist - st.d) > 300) st.wait = F.t + 0.5;
+      // A reading that appears or jumps (a hand entering the beam) is not motion: start the slope afresh.
+      if (I.dist == null || st.d == null || Math.abs(I.dist - st.d) > 300) st.win = [];
       st.d = I.dist;
       var dcm = I.dist == null ? null : I.dist / 10;
-      if (dcm != null) phi = fluxPerTurn(dcm);
-      speed = F.t < st.wait || Math.abs(I.dv) < 30 || dcm == null ? 0 : I.dv / 10;   // cm/s, + = approaching
+      if (dcm != null) { phi = fluxPerTurn(dcm); st.win.push([F.t, I.dist]); }
+      while (st.win.length && st.win[0][0] < F.t - SPEED_S) st.win.shift();
+      // Moving, when the slope stands out from the sensor's own scatter by three standard errors.
+      var fit = slope(st.win);
+      speed = fit && Math.abs(fit.b) > 3 * fit.se ? -fit.b / 10 : 0;                     // cm/s, + = approaching
       if (speed) {
         var a2 = COIL_CM * COIL_CM;
         rate = 3 * dcm * a2 * Math.sqrt(a2) / Math.pow(dcm * dcm + a2, 2.5) * speed;   // d(phi)/dt
       }
-      cur = 10 * st.pole * turns * rate * p.sensitivity; // mA; + = the coil's near face becomes N
+      gain = 10;                                        // mA per (turn x flux/s)
     } else if (p.motion === 'spin') {
       // A generator: the magnet turns beside the coil; the flux goes as cos(angle), the current as sin.
       var w = I.gyro < 3 ? 0 : I.gyro;                  // deg/s, either way round
@@ -1126,13 +1149,16 @@
       var th = st.ang * Math.PI / 180;
       phi = Math.cos(th);
       rate = -Math.sin(th) * w * Math.PI / 180;
-      cur = st.pole * turns * rate * 0.1 * p.sensitivity;
+      gain = 0.1;
       speed = w / 360;
     } else {
       st.v = lerp(st.v || 0, I.adev, 0.3);
       speed = st.v < 0.03 ? 0 : st.v;
-      cur = turns * speed * p.sensitivity;              // no direction: just "how much"
     }
+    // Current = turns x d(signed flux)/dt: moving the magnet changes phi, turning it round changes pe.
+    var dflux = pe * rate + phi * dpe;
+    var cur = p.motion === 'shake' ? turns * speed * p.sensitivity   // no direction and no flux: just "how much"
+      : gain * turns * dflux * p.sensitivity;           // mA; + = the coil's near face becomes N
     // Square root: the current spans a hundredfold between far and near, and both must be felt.
     var k = clamp(Math.sqrt(Math.abs(cur) / 200), 0, 1);
     // Lenz: while the flux of the magnet's facing pole grows, the coil's near face becomes that pole
@@ -1152,7 +1178,7 @@
     if (k > 0.02) O.buzz(0.15 + 0.75 * k);              // Lenz: the coil pushes back, either way
     if (p.sound && k > 0.02) O.sing(200 + 600 * k, 0.15 + 0.3 * k);
     // signed: flux of N toward the coil counts +
-    st.turns = turns; st.phi = st.pole * phi * turns; st.rate = st.pole * rate * turns;
+    st.turns = turns; st.phi = pe * phi * turns; st.rate = dflux * turns;
     st.cur = cur; st.face = face; st.speed = speed;
     st.hist.push([F.t, st.phi, cur]);
     while (st.hist.length && st.hist[0][0] < F.t - 8) st.hist.shift();
@@ -1164,17 +1190,19 @@
       O.read('Approach speed', speed, 'cm/s', 0);
     } else if (p.motion === 'spin') O.read('Rotation', speed, 'turns/s', 2);
     else O.read('Shaking', speed, 'g', 2);
-    O.read('Flux through the coil', st.phi, 'units', 1);
+    if (p.motion !== 'shake') O.read('Flux through the coil', st.phi, 'units', 1);
     O.read('Induced current (simulated)', cur, 'mA', 1);
     if (p.motion === 'distance') {
-      O.read('Motion', cur > 0 ? 'approaching' : cur < 0 ? 'moving away → current reverses' : 'still → no current');
-      O.read("Coil's near face", faceTxt + (face === st.pole ? ': pushes the magnet away' : face ? ': pulls the magnet back' : ''));
+      O.read('Motion', I.dist == null ? 'no reading' : speed > 0 ? 'approaching' : speed < 0 ? 'moving away → current reverses'
+             : flipping ? 'turning round' : 'still → no current');
+      O.read("Coil's near face", faceTxt + (!face ? '' : flipping ? ': resists the turn'
+             : face === st.pole ? ': pushes the magnet away' : ': pulls the magnet back'));
     }
     if (p.motion !== 'shake') O.plot('Flux', st.phi);
     O.plot('Induced current mA', cur);
     O.screen('Coil current', (cur > 0 ? '+' : '') + cur.toFixed(0) + 'mA',
              p.motion !== 'distance' ? 'spin or shake the magnet'
-             : cur === 0 ? 'move the magnet' : face === st.pole ? 'coil pushes back' : 'coil pulls back',
+             : cur === 0 ? 'move the magnet' : flipping ? 'coil resists the turn' : face === st.pole ? 'coil pushes back' : 'coil pulls back',
              col, k);
   };
 
@@ -1607,7 +1635,7 @@
         }
         if (it.on && !was) it.t0 = now;
         var F = {
-          I: I, O: O, p: it.p, st: it.st, t: now, dt: dt, lab: eng.lab, plan: eng.plan, say: say,
+          I: I, O: O, p: it.p, spec: (defs[it.id] || {}).params || {}, st: it.st, t: now, dt: dt, lab: eng.lab, plan: eng.plan, say: say,
           g: { on: it.on, edge: it.on && !was, since: it.on ? now - (it.t0 == null ? now : it.t0) : 0 }
         };
         try { impl[it.id](F); } catch (e) { O.errors.push(it.id + ': ' + (e && e.message ? e.message : e)); }

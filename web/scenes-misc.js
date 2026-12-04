@@ -196,9 +196,13 @@
   // The field is that of a small magnet at the board's centre. A line of it is r = (a / c) sin^2(angle
   // from the magnet's axis), where c is the flux of one turn of radius a that the line encloses, so the
   // lines through the coil are exactly those with c below the engine's flux per turn,
-  // (a^2 / (d^2 + a^2))^1.5. Twelve lines a side, c = 1/24, 3/24 ... 23/24: the count is the flux.
+  // (a^2 / (d^2 + a^2))^1.5, a = 4 cm. Moved toward and away, that flux spans a thousandfold over the
+  // distance sensor's range, so the twelve lines a side are spaced evenly in log c, from the flux per
+  // turn at the far end of the range up to 1 (touching): the count changes at every distance taught.
+  // Spun, the flux per turn goes as cos(angle), so eight lines a side spaced evenly in c: the count is the flux.
   var IND_N = '#ff4d4d', IND_S = '#4d8dff', IND_CUR = '#5ee08a', IND_FORCE = '#ff9f43', IND_CU = '#d98f4e';
-  var IND_LINES = 12;
+  var IND_LINES = 12, IND_SPIN_LINES = 8;
+  var IND_FAR = SRCRANGE.distance[1] / 10, IND_LO = Math.pow(16 / (IND_FAR * IND_FAR + 16), 1.5);
 
   function indTag(g, str, x, y, size, color, align, bold) {      // text on a dark patch, readable over field lines
     var w = String(str).length * size * (bold ? 0.56 : 0.52) + 10;
@@ -287,24 +291,29 @@
     U.text(g, (cur > 0 ? '+' : '') + mA + ' mA', cx, y0 + h - 13, 17, cur === 0 ? DIM : IND_CUR, 'center', true);
   }
   // Flux and current against the same time axis, last 8 s: the current is the slope of the flux.
-  function indGraph(g, x0, y0, x1, y1, hist, turns, sym) {
+  // The flux is scaled to its largest size in the window, its zero line in the middle only when both
+  // poles' flux is there, at the top when only S's. Shaking has no flux: only the size of the current.
+  function indGraph(g, x0, y0, x1, y1, hist, flux) {
     var lx = x0, px0 = x0 + 66, pw = x1 - px0, SPAN = 8, i;
     var tNow = hist.length ? num(hist[hist.length - 1][0], 0) : 0;
-    var fmax = (sym ? 1 : 0.1) * Math.max(turns, 1), cmax = 20;
+    var fmax = 0, cmax = 20, pos = false, neg = false;
     for (i = 0; i < hist.length; i++) {
-      fmax = Math.max(fmax, Math.abs(num(hist[i][1], 0)));
+      var fv = num(hist[i][1], 0);
+      fmax = Math.max(fmax, Math.abs(fv));
       cmax = Math.max(cmax, Math.abs(num(hist[i][2], 0)));
-      if (num(hist[i][1], 0) < 0) sym = true;
+      if (fv > 0) pos = true; else if (fv < 0) neg = true;
     }
-    U.text(g, 'current = how fast the flux changes', lx, y0 + 7, 14, INK, 'left', true);
+    U.text(g, flux ? 'current = how fast the flux changes' : 'size of the current (shaking has no direction)', lx, y0 + 7, 14, INK, 'left', true);
     var fy0 = y0 + 22, fh = 50, cy0 = fy0 + fh + 10, ch = y1 - cy0;
-    box(g, px0, fy0, pw, fh, '#161b23', null);
+    if (flux) {
+      box(g, px0, fy0, pw, fh, '#161b23', null);
+      U.text(g, 'flux', lx, fy0 + fh / 2, 16, ACCENT, 'left', true);
+    }
     box(g, px0, cy0, pw, ch, '#161b23', null);
-    U.text(g, 'flux', lx, fy0 + fh / 2, 16, ACCENT, 'left', true);
     U.text(g, 'current', lx, cy0 + ch / 2, 16, IND_CUR, 'left', true);
-    var fz = sym ? fy0 + fh / 2 : fy0 + fh - 3, fs = sym ? fh / 2 - 4 : fh - 7;
+    var fz = pos && neg ? fy0 + fh / 2 : neg ? fy0 + 3 : fy0 + fh - 3, fs = pos && neg ? fh / 2 - 4 : fh - 7;
     var cz = cy0 + ch / 2, cs = ch / 2 - 4;
-    U.line(g, px0, fz, x1, fz, LINE, 1.5);
+    if (flux) U.line(g, px0, fz, x1, fz, LINE, 1.5);
     U.line(g, px0, cz, x1, cz, LINE, 1.5);
     U.text(g, '0', px0 - 6, cz, 11, DIM, 'right');
     function plot(col, zero, scale, idx, color) {
@@ -318,7 +327,7 @@
       }
       g.stroke();
     }
-    plot(fs, fz, fmax, 1, ACCENT);
+    if (flux && fmax > 0) plot(fs, fz, fmax, 1, ACCENT);          // no flux at all: the zero line is the trace
     plot(cs, cz, cmax, 2, IND_CUR);
     U.text(g, 'now', x1, y1 + 8, 11, DIM, 'right');
     U.text(g, '8 s ago', px0, y1 + 8, 11, DIM, 'left');
@@ -329,15 +338,15 @@
     var mode = p.motion === 'spin' ? 'spin' : p.motion === 'shake' ? 'shake' : 'distance';
     var turns = Math.max(0, num(st.turns, num(p.turns, 100)));
     var pole = st.pole === -1 ? -1 : 1, cur = num(st.cur, 0), speed = num(st.speed, 0);
-    var rate = num(st.rate, 0), hist = st.hist || [];
+    var rate = num(st.rate, 0), hist = st.hist || [], flip = U.clamp(num(st.flip, 1), 0, 1), flipping = flip < 1;
     // The pole the coil's near face becomes (Lenz), as the engine works it out: +1 N, -1 S, 0 none.
     var face = st.face === 1 ? 1 : st.face === -1 ? -1 : 0;
     var dmm = typeof st.d === 'number' && isFinite(st.d) ? st.d : null;
     var mag = U.clamp(Math.sqrt(Math.abs(cur) / 200), 0, 1);       // as on the board: lights, buzz
     var AX = 120, XC = 190, R = 44, PXCM = R / 4, HL = 42, HW = 15, TOP = 4, BOT = 232;
 
-    // where the magnet is, and which way its N end points
-    var xm, aN = pole > 0 ? Math.PI : 0, fade = 1, dcm = null;
+    // where the magnet is, and which way its N end points (half a turn behind while it is being turned round)
+    var xm, aN = (pole > 0 ? Math.PI : 0) + Math.PI * (1 - flip), fade = 1, dcm = null;
     if (mode === 'distance') {
       dcm = dmm == null ? null : dmm / 10;
       xm = dcm == null ? W - HL - 10 : U.clamp(XC + dcm * PXCM, XC, W - HL - 10);
@@ -346,8 +355,7 @@
       xm = XC + 70;
       aN += num(st.ang, 0) * Math.PI / 180;
     } else xm = XC + 150 + 7 * mag * Math.sin(t * 40);
-    var D = (xm - XC) / PXCM;                                      // cm, magnet centre to the coil
-    var perTurn = mode === 'distance' ? (dcm == null ? 0 : Math.pow(16 / (dcm * dcm + 16), 1.5)) : Math.pow(16 / (D * D + 16), 1.5);
+    var perTurn = turns > 0 ? Math.abs(num(st.phi, 0)) / turns : 0;    // the engine's flux through one turn
 
     // the coil: more loops for more turns
     var nl = U.clamp(Math.round(turns / 25), 2, 16), sp = 6, xs = [];
@@ -360,26 +368,16 @@
     // Spinning, the engine's flux per turn goes up to 1 (as if touching), so the lines are drawn larger to
     // match: all of them go through when the N end points at the coil. Two small loops are only for looks.
     var lines = [], through = 0, scale = mode === 'spin' ? Math.pow(Math.pow(xm - XC, 2) + R * R, 1.5) / (R * R) : R;
-    var cs = [], nlines = mode === 'spin' ? 8 : IND_LINES;
-    for (k = 0; k < nlines; k++) cs.push((k + 0.5) / nlines);
-    if (mode === 'spin') cs.push(scale / 54, scale / 66);
+    var cs = [];
+    if (mode === 'spin') {
+      for (k = 0; k < IND_SPIN_LINES; k++) cs.push((k + 0.5) / IND_SPIN_LINES);
+      cs.push(scale / 54, scale / 66);
+    } else for (k = 0; k < IND_LINES; k++) cs.push(Math.pow(IND_LO, 1 - (k + 0.5) / IND_LINES));
     for (k = 0; k < cs.length; k++) {
-      var c = cs[k];
       for (h = -1; h <= 1; h += 2) {
-        var pts = indLine(xm, AX, aN, scale / c, h), thr;
-        if (mode === 'spin') {                                     // turned: count where it really crosses
-          var net = 0;
-          for (i = 1; i < pts.length; i++) {
-            var a0 = pts[i - 1], b0 = pts[i];
-            if ((a0[0] - XC) * (b0[0] - XC) < 0) {
-              var yc = a0[1] + (b0[1] - a0[1]) * (XC - a0[0]) / (b0[0] - a0[0]);
-              if (Math.abs(yc - AX) < R) net += b0[0] < a0[0] ? 1 : -1;
-            }
-          }
-          thr = net !== 0;
-        } else thr = c < perTurn;
+        var thr = cs[k] < perTurn;
         if (thr) through++;
-        lines.push({ pts: pts, thr: thr });
+        lines.push({ pts: indLine(xm, AX, aN, scale / cs[k], h), thr: thr });
       }
     }
     g.save(); g.globalAlpha = fade;
@@ -433,12 +431,15 @@
     indTag(g, fmt(turns, 0) + ' turns', XC - 32, by + 5, 14, INK, 'right', true);
 
     // counts and verdict
-    indTag(g, 'lines through the coil: ' + through, 12, 20, 17, ACCENT, 'left', true);
-    var phiNow = num(st.phi, 0);
-    indTag(g, 'flux ' + fmt(phiNow, Math.abs(phiNow) < 10 ? 1 : 0) + ' units', 12, 41, 13, DIM, 'left');
+    if (mode !== 'shake') {                                        // shaking has no flux to count
+      indTag(g, 'lines through the coil: ' + through, 12, 20, 17, ACCENT, 'left', true);
+      var phiNow = num(st.phi, 0);
+      indTag(g, 'flux ' + fmt(phiNow, Math.abs(phiNow) < 10 ? 1 : 0) + ' units', 12, 41, 13, DIM, 'left');
+    }
     var verdict, vcol = cur === 0 ? INK : IND_CUR;
     if (mode === 'distance') {
-      verdict = dcm == null ? 'No reading: point the board at the coil' : face && pole * rate > 0 ? 'More flux: current flows' :
+      verdict = dcm == null ? 'No reading: point the board at the coil' : flipping ? 'Turning round: the flux reverses, current flows' :
+        face && pole * rate > 0 ? 'More flux: current flows' :
         face && pole * rate < 0 ? 'Less flux: current reverses' : perTurn > 0.12 ? 'Still: lots of flux, NO current' : 'Still: no change, no current';
       if (dcm == null) vcol = DIM;
     } else if (mode === 'spin') verdict = cur !== 0 ? 'Turning: the current reverses twice a turn' : speed > 0 ? 'Turning' : 'Not turning: no current';
@@ -457,7 +458,7 @@
         U.arrow(g, xm - sx * len / 2, AX - HW - 16, xm + sx * len / 2, AX - HW - 16, INK, 4);
         indTag(g, speed > 0 ? 'moving in' : 'moving out', lx, AX - HW - 34, 14, INK, 'center', true);
       }
-      if (cur !== 0 && face !== 0) {
+      if (cur !== 0 && face !== 0 && !flipping) {
         var rep = face === pole, fl = 30 + 40 * mag, fx = rep ? 1 : -1;
         U.arrow(g, xm - fx * fl / 2, AX + HW + 16, xm + fx * fl / 2, AX + HW + 16, IND_FORCE, 5);
         indTag(g, rep ? 'coil pushes back' : 'coil pulls back', lx, AX + HW + 34, 14, IND_FORCE, 'center', true);
@@ -478,13 +479,14 @@
     }
 
     indGalvanometer(g, GX, GY, GW, GH, cur);
-    indGraph(g, 256, GY, W - 12, GY + 126, hist, turns, mode === 'spin');
+    indGraph(g, 256, GY, W - 12, GY + 126, hist, mode !== 'shake');
 
     var hint;
     if (mode === 'distance') {
       hint = dcm == null ? 'Point the board\'s distance sensor at the book: the book is the coil' :
-        face && rate > 0 ? 'Now pull it out: watch the needle and the coil\'s pole flip' :
-        face && rate < 0 ? 'Press button 1 to turn the magnet round, push in again. Knob: more turns' :
+        flipping ? 'Turning the magnet round reverses the flux: that makes current too' :
+        face && pole * rate > 0 ? 'Now pull it out: watch the needle and the coil\'s pole flip' :
+        face && pole * rate < 0 ? 'Press button 1 to turn the magnet round, push in again. Knob: more turns' :
         perTurn > 0.12 ? 'Held still: no current, however close. Now pull it out quickly' :
         'Push the magnet toward the coil: slowly, then quickly';
     } else if (mode === 'spin') {
