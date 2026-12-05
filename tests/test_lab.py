@@ -1284,7 +1284,8 @@ function print() { PRINTS++; }
 function allText(n) { return [n.textContent].concat(n.children.map(allText)).join('\\n'); }
 function setInterval(fn) { FRAME = fn; }
 function setTimeout() {}
-function fetch(url) { return Promise.resolve({json: function () { return Promise.resolve(RESP[url]); }}); }
+var POSTS = [];
+function fetch(url, opt) { if (opt && opt.body) POSTS.push(JSON.parse(opt.body)); return Promise.resolve({json: function () { return Promise.resolve(RESP[url]); }}); }
 function TextEncoder() { this.encode = function (s) { return s; }; }
 function Float32Array(n) { return []; }
 // A board on Web Serial: feed() is what the board sends; every write is recorded and acknowledged.
@@ -1593,14 +1594,35 @@ def test_every_scene_draws_cleanly_while_everything_moves():
         assert not [f for f in frames if f["err"]], p["id"]
 
 
-def _make(text: str) -> dict:
-    """POST /api/make, without a web server."""
+def _no_claude(content):
+    """Stands in for server._ask on a machine with no Claude credentials (what the SDK raises)."""
+    raise TypeError("Could not resolve authentication method")
+
+
+def _fake_claude(answer: dict, seen: list | None = None):
+    """Stands in for server._ask: Claude answers `answer`; the messages it was sent go to `seen`."""
+    from types import SimpleNamespace
+
+    async def ask(content):
+        if seen is not None:
+            seen.append(content)
+        return SimpleNamespace(stop_reason="end_turn", content=[SimpleNamespace(type="text", text=json.dumps(answer))])
+    return ask
+
+
+def _make(text: str, current=None, ask=_no_claude) -> dict:
+    """POST /api/make, without a web server, and never a real (paid) Claude call."""
     import asyncio
 
     class Req:
         async def json(self):
-            return {"text": text}
-    return json.loads(asyncio.run(server.api_make(Req())).body)
+            return {"text": text, "current": current}
+    real = server._ask
+    server._ask = ask
+    try:
+        return json.loads(asyncio.run(server.api_make(Req())).body)
+    finally:
+        server._ask = real
 
 
 def test_make_picks_a_built_in_experiment_and_pairs_each_step_with_its_feedback():
@@ -1614,6 +1636,37 @@ def test_make_picks_a_built_in_experiment_and_pairs_each_step_with_its_feedback(
             assert s["real"] and s["feedback"], (pid, s["step"])
             assert all(f["channel"] in presets.CHANNELS and f["show"] for f in s["feedback"]), pid
     assert "error" in _make("") and "error" in _make("zzzz qqqq")
+
+
+def test_make_asks_claude_and_shows_its_design_step_by_step():
+    """With Claude connected, the Make panel shows Claude's design: one row per step of the plan,
+    channels the page cannot show dropped, and a follow-up sends the plan shown now."""
+    plan = {k: v for k, v in presets.BY_ID["titration"].items() if k != "id"}
+    plan = {**plan, "title": "Titration with a lemon", "design": {
+        "goal": "neutralisation", "real_lab": "a burette and a flask", "board_is": "the burette tap",
+        "pairs": [{"real": "fill the burette", "feedback": [{"channel": "screen", "show": "the level"},
+                                                            {"channel": "smell", "show": "lemon"}]},
+                  {"real": "add drops", "feedback": [{"channel": "lights", "show": "the flask colour"}]}]
+                 + [{"real": "x", "feedback": []}] * 20}}
+    seen = []
+    out = _make("titration with lemon juice", ask=_fake_claude(plan, seen))
+    assert out["source"] == "claude" and out["plan"]["title"] == "Titration with a lemon" and "notice" not in out
+    d = out["design"]
+    assert d["goal"] == "neutralisation" and d["real_lab"] and d["board_is"] == "the burette tap"
+    assert len(d["steps"]) == len(out["plan"]["steps"])                   # one row per step, the rest dropped
+    assert d["steps"][0]["real"] == "fill the burette"
+    assert d["steps"][0]["feedback"] == [{"channel": "screen", "show": "the level"}]   # "smell" is no channel
+    assert d["hands"]                                                     # from the plan's controls
+    _make("make the pink stronger", current=out["plan"], ask=_fake_claude(plan, seen))
+    assert "Titration with a lemon" in seen[-1] and "make the pink stronger" in seen[-1]
+
+
+def test_make_without_claude_shows_the_nearest_built_in_and_says_why():
+    out = _make("today they learn titration")
+    assert out["source"] == "offline" and out["design"]["title"] == presets.BY_ID["titration"]["title"]
+    assert "Claude is not set up" in out["notice"] and "nearest built-in" in out["notice"]
+    bad = _make("zzzz qqqq")
+    assert "error" in bad and "Claude is not set up" in bad["error"]
 
 
 def test_every_prediction_names_a_readout_its_experiment_shows():
@@ -1694,6 +1747,21 @@ def test_page_make_panel_designs_then_makes():
     assert c.eval("els.planBody.children.length") > 3                 # it runs on the bench
     c.eval("fire('toBench', 'click')")
     assert c.eval("els.workshop.hidden") is True
+
+
+def test_page_make_panel_sends_the_design_shown_and_says_when_claude_was_not_used():
+    c, pump, load = _page()
+    c.eval("fire('make', 'click')")
+    c.eval("RESP['/api/make'].source = 'offline'; RESP['/api/make'].notice = 'Claude is not set up yet.'")
+    c.eval("els.text.value = 'induction'; fire('go', 'click')")
+    pump()
+    assert c.eval("els.wsNotice.textContent") == "Claude is not set up yet."
+    assert c.eval("POSTS[0].current") is None
+    c.eval("RESP['/api/make'].source = 'claude'; delete RESP['/api/make'].notice")
+    c.eval("els.text.value = 'make it faster'; fire('go', 'click')")
+    pump()
+    assert c.eval("els.wsNotice.textContent") == ""
+    assert c.eval("POSTS[1].current.title") == presets.BY_ID[presets.FEATURED[0]]["title"]
 
 
 # ------------------------------------------------------------------ offline (service worker)
