@@ -111,7 +111,7 @@ experiment that moves with the student's hands, big readouts and a live chart.
   notebook beside the prediction, with the difference, and the class discusses why
   they differ. (The predict / record / compare loop and the per-readout tags are ideas
   from [TOGETHER Science](https://github.com/FIXATHON26/TOGETHER-Science).)
-- **The board's own clock.** Each telemetry line ends with the board's `millis()`. A
+- **The board's own clock.** Each telemetry line carries the board's `millis()`. A
   period or a fall time is timed with it, not with when the line reached the laptop. The
   lines the board buffered before the port opened arrive all at once; the page drops
   them (lines arriving faster than the board sent them), tells a restart (clock goes
@@ -262,7 +262,9 @@ python tests/test_lab.py
 They run the page's JavaScript in an embedded interpreter: every effect with every
 option, the gates, the chemistry, the two-board magnet, picking up, shaking and pouring reagents, every drawing, every built-in
 experiment through the page script with a stand-in DOM, and the exact bytes the page
-writes to the serial port against the firmware's grammar.
+writes to the serial port against the firmware's grammar. The board's drawer for its small
+screen is compiled with g++ and must draw exactly what the page's copy draws (the test is
+skipped, and says "g++ not found", where there is no g++).
 
 ## What has and has not been tried
 
@@ -286,7 +288,12 @@ credentials at hand:
   (`web/boardscreen.js`, `LAB_LONG_AXIS` and `LAB_LONG_SIGN`) takes the motion sensor's
   y axis, positive, as the screen's long side. The firmware makes no `setMountRotation`
   call, so this is a guess until a board is tipped to the left and the drawn surface
-  tips to the left too. The board's own drawing of the pictures is not written yet.
+  tips to the left too.
+- **The board drawing the pictures itself.** The firmware draws them with its own copy of
+  the drawer (`lab_draw` in firmware/project.yaml), which compiles and which a test checks
+  against the page's copy operation for operation; it has not run on a board. How long one
+  drawing takes there is measured by the board and sent as the last telemetry field
+  (microseconds); if it takes longer than a telemetry tick, the board draws less often.
 - **The distance sensor's real update rate.** 30 Hz at 4 × 4 is the SDK's documented
   figure, not measured here; TOGETHER Science measured the stock firmware at 2 Hz on a
   10-port board.

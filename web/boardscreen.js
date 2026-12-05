@@ -3,8 +3,8 @@
  * 1. The drawer, written to be mirrored line by line in plain C between `// lab_draw begin` and
  *    `// lab_draw end` in firmware/project.yaml: integers only (a sine table in steps of 1/16384, floor
  *    and truncating division spelled out), so for the same tokens, accelerometer samples and clock both
- *    give the same list of drawing operations. The C block is not written yet; once it is, a test is to
- *    compile it with g++ and compare the two lists exactly. Change both together.
+ *    give the same list of drawing operations. tests/test_lab.py compiles the C block with g++ and
+ *    compares the two lists exactly. Change both together.
  * 2. The wire: the one encoder of the page's picture (g) and event (e) tokens, and its fixed-point
  *    formatter.
  * 3. The pixels: Adafruit GFX's line, triangle, circle, round-rect and classic-font text, ported so the

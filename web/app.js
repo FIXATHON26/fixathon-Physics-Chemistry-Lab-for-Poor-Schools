@@ -248,6 +248,8 @@
   }
   // The firmware reads a line of at most this many characters (main.cpp, atechPollAction) and cuts the rest.
   var LINE_MAX = 4096;
+  // The firmware takes the page as gone after this long without a line (project.yaml, `hosted`).
+  var HOST_QUIET = 1.5;
 
   // What the board's small screen is sent: the picture (g), its text fallback (d) and the one-shot events
   // (e), all in the firmware's own words. The page's copy of the screen draws from the same strings.
@@ -309,6 +311,10 @@
     // the board a moment, so at most four times a second.
     if (scr.d && now - (s.lcdAt || 0) > 0.25 && scr.d !== s.lcd) { tok.push(scr.d); s.lcd = scr.d; s.lcdAt = now; }
     while (board.events.length && fxLine(tok.concat(board.events[0]).join(';')).length < LINE_MAX) tok.push(board.events.shift());
+    // The board drops a held picture once no line has come for HOST_QUIET s (it takes that as the page
+    // gone). A still scene sends nothing, so the picture is sent again a third of that after the last
+    // line: two lines lost in a row still do not look like silence.
+    if (!tok.length && s.g && s.g !== 'g0' && now - board.busyAt > HOST_QUIET / 3) tok.push(s.g);
     if (tok.length) sendLine(tok.join(';'));
   }
 

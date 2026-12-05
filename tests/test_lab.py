@@ -877,6 +877,133 @@ def test_board_and_page_draw_the_same_screen_operation_for_operation():
     assert c_out["titration"].count("fill 77 ") > 20 and "anim=1" in c_out["drop events across the clock's wrap"]
 
 
+# ---- the board's side of the screen, around the drawer ----
+BOARD_C = r"""
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+%s
+%s
+static int ops, text_screen;
+static void rec_fill(LabGfx *g, int x, int y, int w, int h, uint16_t c) { (void)g; (void)x; (void)y; (void)w; (void)h; (void)c; ops++; }
+static void rec_line(LabGfx *g, int x0, int y0, int x1, int y1, uint16_t c) { (void)g; (void)x0; (void)y0; (void)x1; (void)y1; (void)c; ops++; }
+static void rec_tri(LabGfx *g, int x0, int y0, int x1, int y1, int x2, int y2, uint16_t c) {
+  (void)g; (void)x0; (void)y0; (void)x1; (void)y1; (void)x2; (void)y2; (void)c; ops++;
+}
+static void rec_disc(LabGfx *g, int x, int y, int r, uint16_t c) { (void)g; (void)x; (void)y; (void)r; (void)c; ops++; }
+static void rec_ring(LabGfx *g, int x, int y, int r, uint16_t c) { (void)g; (void)x; (void)y; (void)r; (void)c; ops++; }
+static void rec_rrect(LabGfx *g, int x, int y, int w, int h, int r, uint16_t c) { (void)g; (void)x; (void)y; (void)w; (void)h; (void)r; (void)c; ops++; text_screen = 1; }
+static void rec_text(LabGfx *g, int x, int y, int size, uint16_t c, const char *s) { (void)g; (void)x; (void)y; (void)size; (void)c; (void)s; ops++; }
+static char line[8192];
+int main(void) {
+  LabGfx g = {rec_fill, rec_line, rec_tri, rec_disc, rec_ring, rec_rrect, rec_text};
+  LabState st;
+  LabSched s = {0, 0};
+  lab_new(&st);
+  while (fgets(line, sizeof line, stdin)) {
+    size_t n = strlen(line);
+    if (n && line[n - 1] == '\n') line[--n] = 0;
+    if (line[0] == 'T') {
+      char *end;
+      uint32_t now = (uint32_t)strtoul(line + 4, &end, 10);
+      const char *p = *end == ' ' ? end + 1 : end;
+      lab_take(&st, line[2], p, (int)strlen(p), now);
+    } else if (line[0] == 'S') {
+      int ax, ay, az;
+      if (sscanf(line + 1, "%%d %%d %%d", &ax, &ay, &az) == 3) lab_sense(&st, ax, ay, az);
+    } else if (line[0] == 'H') {
+      unsigned long now;
+      int hosted;
+      if (sscanf(line + 1, "%%d %%lu", &hosted, &now) == 2) lab_silence(&st, hosted, (uint32_t)now);
+    } else if (line[0] == 'K') {                      /* K <now> <us>: one telemetry tick; a drawing takes us */
+      unsigned long now, us;
+      if (sscanf(line + 1, "%%lu %%lu", &now, &us) != 2) continue;
+      if (lab_due(&s, &st)) {
+        ops = 0; text_screen = 0;
+        lab_frame(&st, (uint32_t)now, &g);
+        lab_drawn(&s, (uint32_t)us, 33000);
+        printf("draw %%s\n", text_screen ? "text" : "picture");
+      } else {
+        printf("skip\n");
+      }
+    }
+  }
+  return 0;
+}
+"""
+
+
+def _c_board_block() -> str:
+    text = (LAB / "firmware" / "project.yaml").read_text()
+    m = re.search(r"^[ \t]*// lab_board begin\n(.*?)^[ \t]*// lab_board end", text, re.S | re.M)
+    assert m, "firmware/project.yaml has no // lab_board begin ... // lab_board end block"
+    return m.group(1)
+
+
+def _board_run(script: list) -> list:
+    """The board's screen loop (drawer + scheduler + silence rule), compiled with g++, on a script."""
+    gpp = shutil.which("g++")
+    if not gpp:
+        _skip("g++ not found")
+    out = Path(tempfile.mkdtemp(prefix="lab_board_"))
+    (out / "board.cpp").write_text(BOARD_C % (_c_drawer(), _c_board_block()))
+    r = subprocess.run([gpp, "-std=c++11", "-O1", "-Wall", "-Wextra", "-Werror", "-o", str(out / "board"), str(out / "board.cpp")],
+                       capture_output=True, text=True)
+    assert r.returncode == 0, "the lab_board block does not compile:\n" + r.stderr[-3000:]
+    res = subprocess.run([str(out / "board")], input="\n".join(script) + "\n", capture_output=True, text=True, check=True)
+    return res.stdout.strip().split("\n")
+
+
+def test_board_draws_its_screen_only_on_a_change_or_an_animation_and_slower_when_drawing_is_slow():
+    tick = 33
+    still = REAGENT_PIC % (0.5, "ff2d95", "liquid", 0, 0.3, "none", "Still")
+    fizz = REAGENT_PIC % (0.5, "ff2d95", "liquid", 0, 0.3, "fizz", "Fizz")
+    k = lambda i, us=1000: "K %d %d" % (i * tick, us)
+    got = _board_run([k(1), k(2),                                      # the first text screen, then nothing new
+                      "T g 100 " + still[1:], k(3), k(4),              # a still picture: drawn once
+                      _tilted(30), k(5), _tilted(30), k(6),           # the board tipped: once more; held: no more
+                      "T g 200 " + fizz[1:], k(7, 80000),              # fizz animates; this drawing took 80 ms
+                      k(8), k(9), k(10), k(11), k(12)])
+    assert got == ["draw text", "skip", "draw picture", "skip", "draw picture", "skip",
+                   "draw picture", "skip", "skip", "draw picture", "draw picture", "draw picture"], got
+    # 80 ms is ceil(80 / 33) = 3 ticks: drawn on the 7th, then not before the 10th.
+
+
+def test_board_drops_the_page_s_picture_when_the_page_goes_quiet():
+    pic = REAGENT_PIC % (0.5, "ff2d95", "liquid", 0, 0.3, "none", "Held")
+    got = _board_run(["T d 0 dff2d9540|Hands-on Lab|Ready|Pick an experiment", "T g 0 " + pic[1:], "K 33 1000",
+                      "H 1 40", "K 66 1000",                           # the page is there: the picture stays, unchanged
+                      "H 0 1600", "K 1633 1000",                       # quiet: the text screen again
+                      "H 0 1700", "K 1733 1000"])                      # and it is not drawn again and again
+    assert got == ["draw picture", "skip", "draw text", "skip"], got
+    fw = (LAB / "firmware" / "project.yaml").read_text()
+    loop = fw[fw.index("  loop: |"):]
+    handler = loop[loop.index('if (atech_action == "fx")'):]
+    # d, g and e are read in place by the drawer's own parser; the fx handler never draws (that would
+    # delay its acknowledgement); the drawing comes after the telemetry line, in the same tick.
+    assert "lab_take(&lab_st, c, v.c_str() + i, j - i" in handler and "c == 'g' || c == 'e'" in handler
+    assert "lab_frame(" not in handler and "display()" not in handler
+    assert loop.index("Serial.printf(") < loop.index("lab_frame(&lab_st") < loop.index('if (atech_action == "fx")')
+    assert "lab_silence(&lab_st, hosted" in loop
+
+
+def test_board_reports_its_drawing_time_as_a_15th_telemetry_field_the_page_accepts():
+    fw = (LAB / "firmware" / "project.yaml").read_text()
+    fmt = re.search(r'"\[(%[^\]]*)\]\}\}\\n"', fw)
+    assert fmt, "no telemetry format in firmware/project.yaml"
+    fields = fmt.group(1).split(",")
+    assert len(fields) == 15 and "lab_sched.drawUs" in fw[fmt.end():fmt.end() + 600], fields
+    c, pump, line, send, live, clock = _board_page()
+    for dist in (222, 222, 333, 333):
+        clock["ms"] += 33
+        send(json.dumps({"type": "event", "payload": {"event_type": "sensor", "key": "s",
+                                                       "value": [dist, 0, 0, 1, 0, 0, 0, 7, 0, 0, 0, 0, 0, clock["ms"], 5120]}}) + "\n", 33)
+        c.eval("frames(1)")
+        pump()
+    assert c.eval("els.oDist.textContent") == "333 mm" and c.eval("els.notice.textContent") == ""
+
+
 def test_lens_with_a_screen_is_sharp_in_exactly_two_places():
     # Screen 45 cm from the candle, f = 10 cm: sharp at u = 15 (x2) and u = 30 (x0.5).
     sweep = "function (t) { return {az: 1, dist: 100 + 25 * t, presses: [0, 0, 0]}; }"        # 10 cm out to 42.5 cm
@@ -1864,6 +1991,33 @@ def test_page_drives_a_board_in_the_firmware_s_own_words():
     assert "g0" in first and any(t.startswith("d") for t in first[first.index("g0"):])
 
 
+def test_page_keeps_sending_a_held_picture_while_the_scene_is_still_so_the_board_keeps_it():
+    # The board drops a held picture after this long without a line (project.yaml, `hosted`).
+    fw = (LAB / "firmware" / "project.yaml").read_text()
+    quiet = int(re.search(r"millis\(\) - lab_host_at < (\d+)", fw).group(1)) / 1000
+    assert re.search(r"var HOST_QUIET = %s;" % re.escape(str(quiet)), (LAB / "web" / "app.js").read_text())
+    c, pump, load = _page()
+    c.eval("""PORT.writable.getWriter = function () { return {releaseLock: function () {},
+        write: function (s) { SENT.push([T, s]); feed('{"type":"ack","payload":{"action":"fx","ok":true}}\\n'); return Promise.resolve(); }}; };""")
+    load("indicator")
+    c.eval("fire('connect', 'click')")
+    pump()
+    ms = 5000
+    for _ in range(120):                                 # 4 s of a board lying still
+        ms += 33
+        value = [300, 0, 0, 1, 0, 0, 0, 7, 0, 0, 0, 0, 0, ms]
+        c.eval("feed(%s)" % json.dumps(json.dumps({"type": "event", "payload": {"key": "s", "value": value}}) + "\n"))
+        pump()
+        c.eval("frames(1)")
+        pump()
+    sent = json.loads(c.eval("JSON.stringify(SENT)"))
+    times = [at / 1000 for at, _ in sent]
+    later = [s for at, s in sent if at / 1000 > times[0] + 1]
+    assert later and all("gV," in json.loads(s)["value"] for s in later)            # the picture again
+    gaps = [b - a for a, b in zip(times, times[1:])]
+    assert max(gaps) <= quiet / 3 + 0.034, gaps                                     # well inside the board's patience
+
+
 def test_page_keeps_board_events_in_order_while_the_board_is_busy_and_drops_them_when_it_restarts():
     c, pump, load = _page()
     # A board that acknowledges only when told to (HOLD = true: the line went out, no ack yet).
@@ -2529,6 +2683,8 @@ if __name__ == "__main__":
             try:
                 fn()
                 print("ok  ", name)
+            except Skip as e:
+                print("skip", name, "(%s)" % e)
             except AssertionError as e:
                 failed += 1
                 print("FAIL", name, e)
