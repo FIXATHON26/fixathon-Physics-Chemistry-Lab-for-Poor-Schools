@@ -307,6 +307,12 @@ credentials at hand:
   screen's right edge. Which edge it really faces has not been checked.
 - **The bar magnet's length in the pole model.** 75 mm, a common school pair, is from memory
   of suppliers' lists, not checked against a catalogue (`magnet_mm`, catalog.py).
+- **Where the burette's drops turn into a stream.** The tap reads "stream" from the dripping-to-jetting
+  criterion of Clanet & Lasheras (J. Fluid Mech. 383, 1999), as later papers quote it; the paper itself
+  was not read. The tip's diameters (1 mm inside, 3 mm outside: `tip_inner_mm`, `tip_outer_mm`,
+  catalog.py) are typical values, not measured; with them the stream starts at 0.5 mL/s.
+- **How fast the small beaker pours.** Over the lip it follows the weir law (flow as the head to the
+  power 1.5); the full rate, a full beaker in 2.5 s (`POUR_SECS`, engine.js), is a model value.
 - **The distance sensor's real update rate.** 30 Hz at 4 × 4 is the SDK's documented
   figure, not measured here; TOGETHER Science measured the stock firmware at 2 Hz on a
   10-port board.

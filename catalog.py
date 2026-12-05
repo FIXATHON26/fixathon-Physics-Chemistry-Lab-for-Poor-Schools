@@ -112,6 +112,9 @@ EFFECTS = [
        titrant_molar=N(0.1, 0.001, 2, "titrant concentration, mol/L"),
        ml_per_click=N(1, 0.05, 5, "mL added per knob click"),
        tilt_ml_per_s=N(1.5, 0, 10, "mL a second with the board tipped right over; 0 = knob only"),
+       # The burette's tip decides where drops turn into a stream (engine.js jetFlow): typical, not checked.
+       tip_inner_mm=N(1, 0.3, 4, "inner diameter of the burette's tip, mm (typical, not checked)"),
+       tip_outer_mm=N(3, 0.5, 8, "outer diameter of the burette's tip, mm (typical, not checked)"),
        indicator=E(INDICATORS, "phenolphthalein", "indicator in the flask")),
     fx("thermo_reaction", "chemistry", "Exothermic / endothermic reaction",
        "While its gate is on, a simulated temperature rises (or falls) and relaxes back: colour goes blue to red, "

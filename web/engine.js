@@ -318,15 +318,27 @@
   // its height filled upright. Seen from the side (as the board draws it) the liquid's area is conserved.
   // While the surface meets both walls it passes through the middle at the upright height, so it reaches
   // the lip when tan(deg) = 2 h (1 - l) / w; once it meets the base the liquid is a triangle of legs h and
-  // h / tan(deg), area h^2 / (2 tan(deg)) = l h w, so tan(deg) = h / (2 l w). The two meet at l = 1/2,
-  // tan(deg) = h / w. Tipped past level everything is over the lip.
+  // h / tan(deg), area h^2 / (2 tan(deg)) = l h w, so tan(deg) = h / (2 l w) (slab approximation below
+  // half full; a round beaker differs). The two meet at l = 1/2, tan(deg) = h / w. Tipped past level
+  // everything is over the lip.
   function keptFill(w, h, deg) {
     if (deg >= 90) return 0;
     var t = Math.tan(deg * Math.PI / 180);
     if (!(t > 0)) return 1;
     return t * w <= h ? 1 - t * w / (2 * h) : h / (2 * w * t);
   }
-  var POUR_SECS = 2.5;                                // a full small beaker with all of it over the lip (model value)
+  // Pouring over the lip is flow over a weir: the flow goes as the head, the height of the surface above
+  // the lip, to the power 1.5 (the weir equation of hydraulics, Q = C b h^(3/2)). The head is taken as
+  // proportional to the share of a full beaker that stands over the lip (a thin layer over the lip whose
+  // width does not change with it). Past level (90 degrees and more) nothing holds the liquid back and no
+  // weir describes it: it falls out at the full rate. POUR_SECS sets that rate, a model value (not
+  // measured): a full beaker all over the lip pours at a rate that would empty it in POUR_SECS.
+  var POUR_SECS = 2.5;
+  function pourShare(level, deg) {                    // the stream, as a share of the full rate
+    var above = Math.max(0, level - keptFill(HAND.w, HAND.h, deg) / HAND.full);
+    if (!(above > 0)) return 0;
+    return deg >= 90 ? 1 : Math.pow(above, 1.5);
+  }
   var IS_IN = 0.25;                                   // share of a small beaker that counts as "added"
   impl.reagents = function (F) {
     var lab = F.lab, st = F.st, O = F.O, I = F.I, p = F.p;
@@ -363,13 +375,13 @@
       if (hand.mixed >= 1) { F.say(hand.name + ' dissolved: tilt to pour', 3); O.beep(880, 80); }
     }
 
-    // 3. tilting pours what stands over the lip (in full small beakers: `kept` is what stays in at this tilt).
-    // The stream is the share of what the beaker holds that is over the lip, at full stream when all of it is.
+    // 3. tilting pours what stands over the lip (in full small beakers: `kept` is what stays in at this tilt),
+    // at the weir's rate (pourShare).
     var rate = 0, kept = keptFill(HAND.w, HAND.h, I.tilt) / HAND.full;
     if (hand && hand.level > 0 && ready) {
       // the tilt is only meaningful while the board is not being shaken
       var above = Math.max(0, hand.level - kept);
-      rate = shaking > 0.05 ? 0 : above / hand.level;
+      rate = shaking > 0.05 ? 0 : pourShare(hand.level, I.tilt);
       if (rate > 0) {
         var out = Math.min(above, rate * F.dt / POUR_SECS);
         hand.level -= out;
@@ -497,13 +509,21 @@
   // Your tilt turns the tap: a set mapping, not physics. No flow up to TAP_FROM degrees, fully open
   // TAP_SPAN degrees further, the flow going as the square so a slight tilt gives single drops.
   var TAP_FROM = 20, TAP_SPAN = 60;
-  // Drops or a stream, from the drop's own size: a drop of DROP_ML is a sphere DROP_MM across. One drop
-  // leaves the tip, the next follows 1/rate later; both start from rest, so the gap between them is then
-  // g / (2 rate^2). Once that gap is no bigger than a drop they run together: a stream, from
-  // STREAM_RATE drops a second. (The board's screen draws fewer one by one only while it shows each drop
-  // in at least two frames: web/boardscreen.js lab_blur.)
-  var DROP_MM = Math.cbrt(6 * DROP_ML * 1000 / Math.PI);
-  var STREAM_RATE = Math.sqrt(G * 1000 / (2 * DROP_MM));
+  // Drops or a stream at the burette's tip: the dripping-to-jetting transition of Clanet & Lasheras,
+  // "Transition from dripping to jetting", J. Fluid Mech. 383 (1999) 307-326. Water leaving a tube of inner
+  // diameter Di at the mean speed v = Q / (pi Di^2 / 4) jets once the Weber number We = rho v^2 Di / sigma
+  // passes We_c = 4 (Bo_o / Bo) [1 + K Bo Bo_o - ((1 + K Bo Bo_o)^2 - 1)^(1/2)]^2, with the Bond numbers
+  // Bo = (rho g Di^2 / (2 sigma))^(1/2) of the inner and Bo_o of the outer diameter, K = 0.37 for water into
+  // air. The formula is as later papers quote it; the paper itself was not read here, so the exact form
+  // is not checked. Going back from a jet to drops happens at a lower flow (hysteresis): not modelled.
+  // Water's density and surface tension at 20 C: 998 kg/m^3 and 0.0728 N/m (published tables).
+  var WATER_RHO = 998, WATER_SIGMA = 0.0728, JET_K = 0.37;
+  function jetFlow(p) {                               // mL/s at which the tip stops dripping and jets
+    var di = p.tip_inner_mm / 1000, d0 = Math.max(p.tip_outer_mm, p.tip_inner_mm) / 1000;
+    var cap = Math.sqrt(WATER_RHO * G / (2 * WATER_SIGMA)), bo = di * cap, boo = d0 * cap, x = JET_K * bo * boo;
+    var wec = 4 * boo / bo * Math.pow(1 + x - Math.sqrt((1 + x) * (1 + x) - 1), 2);
+    return Math.sqrt(wec * WATER_SIGMA / (WATER_RHO * di)) * Math.PI * di * di / 4 * 1e6;
+  }
   function titrationPh(p, v) {
     var nA = p.analyte_molar * p.analyte_ml, nT = p.titrant_molar * v, total = p.analyte_ml + v;
     var excess = (nA - nT) / total, ph;               // mol/L of analyte left (negative: titrant in excess)
@@ -552,8 +572,9 @@
     var clicked = st.max;
     st.max = clamp(I.knob - st.zero, st.max, Math.max(st.max, Math.floor((BURETTE_ML - st.tilted) / p.ml_per_click)));
     clicked = (st.max - clicked) * p.ml_per_click;
-    // a knob click lets its measured amount out at once: a burst of drops, as fast as drops stay apart
-    if (clicked > 0) O.event('drop', { n: Math.round(clicked / DROP_ML), r: STREAM_RATE });
+    // a knob click lets its measured amount out at once: a burst of drops, as fast as the tip still drips
+    var jet = jetFlow(p);
+    if (clicked > 0) O.event('drop', { n: Math.round(clicked / DROP_ML), r: jet / DROP_ML });
     var v = st.max * p.ml_per_click + st.tilted, added = v - before;
     if (v >= BURETTE_ML - 1e-9 && I.tilt > TAP_FROM) F.say('The burette is empty: press the knob to refill', 2);
     if (added > 0) {
@@ -593,7 +614,7 @@
     }
     st.v = v; st.ph = ph; st.veq = veq; st.flow = flow;
     st.phDrop = v >= DROP_ML ? titrationPh(p, v - DROP_ML) : null;          // the pH one drop earlier
-    st.tap = flow / DROP_ML >= STREAM_RATE ? 'stream' : flow > 0 ? 'drop by drop' : 'closed';
+    st.tap = flow >= jet ? 'stream' : flow > 0 ? 'drop by drop' : 'closed';
     var nA = p.analyte_molar * p.analyte_ml, nT = p.titrant_molar * v;      // mmol
     st.ions = { left: Math.max(0, nA - nT) / nA, excess: Math.max(0, nT - nA) / nA, water: Math.min(nA, nT) / nA };
     O.read('Titrant added', v, 'mL', 2, 'simulated');
@@ -2034,5 +2055,5 @@
     return eng;
   }
 
-  root.LabEngine = { create: create, IMU: IMU, HAND: HAND, keptFill: keptFill, DROP_ML: DROP_ML, STREAM_RATE: STREAM_RATE, median: median, periodStat: periodStat, impl: impl, hex: hex, indicatorColor: indicatorColor, depthColor: depthColor, depthSplit: depthSplit, titrationPh: titrationPh, tCritical: tCritical, ELEMENTS: ELEMENTS };
+  root.LabEngine = { create: create, IMU: IMU, HAND: HAND, keptFill: keptFill, pourShare: pourShare, POUR_SECS: POUR_SECS, DROP_ML: DROP_ML, jetFlow: jetFlow, median: median, periodStat: periodStat, impl: impl, hex: hex, indicatorColor: indicatorColor, depthColor: depthColor, depthSplit: depthSplit, titrationPh: titrationPh, tCritical: tCritical, ELEMENTS: ELEMENTS };
 })(typeof window !== 'undefined' ? window : globalThis);

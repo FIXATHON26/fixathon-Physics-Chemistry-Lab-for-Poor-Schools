@@ -8,6 +8,7 @@ from __future__ import annotations
 import asyncio
 import json
 import math
+import random
 import re
 import shutil
 import subprocess
@@ -314,9 +315,9 @@ def test_titration_by_tilting_the_burette_drops_swirl_and_a_verdict():
     f = r["frames"]
     v = lambda t: val(at(f, t), "Titrant added")
     assert abs(v(9.99) - 15) < 0.2                                     # full tilt: 1.5 mL/s
-    # 1.5 mL/s is 30 drops a second, still apart (a stream from LabEngine.STREAM_RATE, 32.8 a second:
-    # test_titration_drops_run_into_a_stream_once_they_touch); this test said "stream" at 0.6 mL/s before.
-    assert val(at(f, 5), "Tap") == "drop by drop" and val(at(f, 20), "Tap") == "drop by drop"
+    # Full tilt, 1.5 mL/s, is past the tip's jet onset (0.5 mL/s for the default tip: test_titration_tap_
+    # jets_once_the_weber_number_passes_its_critical_value); 50 degrees, 0.375 mL/s, still drips.
+    assert val(at(f, 5), "Tap") == "stream" and val(at(f, 20), "Tap") == "drop by drop"
     slow = (v(30) - v(20)) / 10
     assert 0.2 < slow < 0.5                                            # 50 degrees: (30/60)^2 x 1.5 = 0.375 mL/s
     assert r["clicks"] > 100                                           # every drop clicks
@@ -512,7 +513,25 @@ def test_reagents_a_tipped_beaker_keeps_what_is_below_the_lip():
     for tilt in (45, 60):                                        # the surface meets the far wall / the base
         r = run(one("reagents"), 16, POUR % ("t > 0.5 ? %d : 0" % tilt, "false", "t > 0.2 ? 1 : 0", "0"))
         levels = [f["scene"]["hand"]["level"] for f in r["frames"] if f["scene"]["hand"]]
-        assert min(levels) >= _kept(tilt) - 1e-9 and abs(levels[-1] - _kept(tilt)) < 1e-3, (tilt, levels[-1], _kept(tilt))
+        assert min(levels) >= _kept(tilt) - 1e-9 and levels[-1] < 1, (tilt, levels[-1], _kept(tilt))
+
+
+def test_reagents_pour_over_the_lip_follows_the_weir_law():
+    # Flow over a lip goes as the head to the power 1.5, the head as the share A over the lip: dA/dt =
+    # -A^1.5 / POUR_SECS, so A^(-1/2) grows by dt / (2 POUR_SECS). Past level it all falls out at the full rate.
+    secs = ctx().eval("LabEngine.POUR_SECS")
+    for tilt in (45, 60):
+        r = run(one("reagents"), 12, POUR % ("t > 0.5 ? %d : 0" % tilt, "false", "t > 0.2 ? 1 : 0", "0"))
+        f = [(fr["t"], fr["scene"]["hand"]["level"] - _kept(tilt)) for fr in r["frames"] if fr["scene"]["hand"] and fr["t"] > 2]
+        (t1, a1), (t2, a2) = f[0], f[-1]
+        want = (a1 ** -0.5 + (t2 - t1) / (2 * secs)) ** -2
+        assert abs(a2 - want) <= 0.02 * want, (tilt, a2, want)
+    c = ctx()
+    for level, deg in ((1, 100), (0.3, 90), (0.05, 180)):
+        assert c.eval("LabEngine.pourShare(%r, %r)" % (level, deg)) == 1
+    above = lambda level, deg: level - _kept(deg)
+    k = c.eval("LabEngine.pourShare(1, 60)") / c.eval("LabEngine.pourShare(0.9, 60)")
+    assert abs(k - (above(1, 60) / above(0.9, 60)) ** 1.5) < 1e-9
 
 
 def test_reagents_lights_show_the_hand_below_and_the_big_beaker_on_top():
@@ -521,17 +540,39 @@ def test_reagents_lights_show_the_hand_below_and_the_big_beaker_on_top():
     assert all(grid[i][2] > grid[i][0] for i in range(3))        # the big beaker's light-blue water on top
 
 
-def test_titration_drops_run_into_a_stream_once_they_touch():
-    # A 0.05 mL drop is d = (6 V / pi)^(1/3) mm across; drops leaving the tip from rest 1/r apart are
-    # g / (2 r^2) apart, so they touch from r = sqrt(g / (2 d)) drops a second. At 3 mL/s tipped right over
-    # the tap gives 3 k^2 mL/s with k = (tilt - 20) / 60: the stream starts at this tilt.
-    d = (6 * 0.05 * 1000 / math.pi) ** (1 / 3)
-    k = math.sqrt(math.sqrt(9810 / (2 * d)) * 0.05 / 3)
-    edge = 20 + 60 * k                                           # 64.3 degrees
-    for tilt, tap in ((edge - 2, "drop by drop"), (edge + 2, "stream")):
-        f = run(one("titration", tilt_ml_per_s=3), 1, TI_SCRIPT % (tilt, 0))["frames"][-1]
-        assert val(f, "Tap") == tap, (tilt, val(f, "Tap"))
-        assert f["pic"]["fields"]["sw"] == (tap == "stream")         # the board draws drops only while apart
+def _jet_flow_ml_s(di_mm: float, do_mm: float) -> float:
+    """Clanet & Lasheras (1999): the flow at which water from a tube of these diameters stops dripping."""
+    rho, sigma, g, k = 998, 0.0728, 9.81, 0.37
+    di, do = di_mm / 1000, do_mm / 1000
+    bo, boo = di * math.sqrt(rho * g / (2 * sigma)), do * math.sqrt(rho * g / (2 * sigma))
+    x = k * bo * boo
+    wec = 4 * boo / bo * (1 + x - math.sqrt((1 + x) ** 2 - 1)) ** 2
+    return math.sqrt(wec * sigma / (rho * di)) * math.pi * di * di / 4 * 1e6
+
+
+def test_titration_tap_jets_once_the_weber_number_passes_its_critical_value():
+    # The tap gives tilt_ml_per_s k^2 mL/s with k = (tilt - 20) / 60; the tip jets from the critical Weber
+    # number's flow. With the catalogue's tip and with a wider one, just short of that tilt it drips, just
+    # past it, a stream (and the board is told so).
+    tip = catalog.BY_ID["titration"]["params"]
+    for params in ({}, {"tip_inner_mm": 2, "tip_outer_mm": 4}):
+        di = params.get("tip_inner_mm", tip["tip_inner_mm"]["def"])
+        do = params.get("tip_outer_mm", tip["tip_outer_mm"]["def"])
+        edge = 20 + 60 * math.sqrt(_jet_flow_ml_s(di, do) / 3)
+        for tilt, tap in ((edge - 1, "drop by drop"), (edge + 1, "stream")):
+            f = run(one("titration", tilt_ml_per_s=3, **params), 1, TI_SCRIPT % (tilt, 0))["frames"][-1]
+            assert val(f, "Tap") == tap, (params, tilt, val(f, "Tap"))
+            assert f["pic"]["fields"]["sw"] == (tap == "stream")
+    # The shipped preset reaches a stream: tipped right over it pours past the onset, and near the
+    # endpoint the page tells the student to slow down.
+    plan = server.normalize_plan(presets.BY_ID["titration"])
+    assert val(run(plan, 1, TI_SCRIPT % (90, 0))["frames"][-1], "Tap") == "stream"
+    late = _titration(15, "90")                                  # 1.5 mL/s for 15 s: past 25 - 4 mL
+    assert late["st"]["tap"] == "stream" and any(t.startswith("Slow down!") for t in late["texts"]), late["texts"]
+    # A knob burst leaves the tap as fast as the tip still drips.
+    f = run(one("titration"), 1, TI_SCRIPT % (0, "t > 0.5 ? 1 : 0"))["frames"]
+    ev = next(e for fr in f for e in fr["events"] if e["name"] == "drop")
+    assert abs(ev["fields"]["r"] - _jet_flow_ml_s(tip["tip_inner_mm"]["def"], tip["tip_outer_mm"]["def"]) / 0.05) < 1e-6, ev
 
 
 def test_titration_spot_shows_the_titrant_s_own_ph():
@@ -647,6 +688,32 @@ def test_board_screen_tips_to_the_side_gravity_shows_beyond_the_scatter_at_rest(
     assert _shot(c, g, samples=still + [[0, -5, 1000]])[2] == 1          # within the scatter: the side is held
     assert _shot(c, g, samples=still + [[0, -60, 1000]])[2] == -1        # beyond it: it tips the other way
     assert _shot(c, g, samples=still + [[0, -60, 1000], [0, 0, 1000]])[2] == -1   # and stays there when flat
+
+
+
+def test_board_screen_side_does_not_flicker_on_noise_about_level_and_follows_a_real_tilt():
+    # Seeded white noise on the long axis about level (and 1 mg off it): the side may change only as often
+    # as a 3-standard-error excursion of the mean happens by chance (0.27 % of samples, two-sided), and
+    # in fact the mean of a window moves slowly, so far less. The old rule (one sample against 3 times the
+    # stillest window's scatter) flipped about 2 % of samples.
+    c = _screen_ctx()
+    c.eval("""function sides(samplesJson) {
+      var B = LabBoardScreen, st = B.newState(), out = [];
+      JSON.parse(samplesJson).forEach(function (a) { B.sense(st, a[0], a[1], a[2]); out.push(st.side); });
+      return JSON.stringify(out);
+    }""")
+    rnd = random.Random(20261205)
+    n = 3000
+    for sigma, offset in ((3, 0), (10, 0), (3, 1)):
+        samples = [[0, round(offset + rnd.gauss(0, sigma)), 1000] for _ in range(n)]
+        got = json.loads(c.eval("sides")(json.dumps(samples)))
+        flips = sum(1 for x, y in zip(got, got[1:]) if x != y)
+        assert flips <= 0.0027 * n, (sigma, offset, flips)
+    # A real tilt the other way, well beyond the noise (30 mg, under 2 degrees): the side turns within a window.
+    still = [[0, round(rnd.gauss(0, 3)), 1000] for _ in range(200)]
+    tipped = [[0, round(-30 + rnd.gauss(0, 3)), 1000] for _ in range(16)]
+    got = json.loads(c.eval("sides")(json.dumps(still + tipped)))
+    assert got[199] == 1 and got[-1] == -1, got[195:]
 
 
 # ---- the F and P pictures mean what the engine says (D5, D6, D7) ----
@@ -783,6 +850,17 @@ def test_magnet_board_screen_draws_the_measured_gap_and_the_pole_model_s_force()
         assert any(op[0] == "text" and op[5] == "gap %d mm" % mm for op in ops)
         assert any(op[0] == "text" and op[5].startswith("pole model") for op in ops)
 
+
+
+def test_magnet_board_screen_keeps_both_force_arrows_whole_on_the_screen():
+    plan = server.normalize_plan(presets.BY_ID["magnet"])
+    for mm in (20, 60, 150, 400):
+        f = run(plan, 0.5, STILL % (mm, 0, 0))["frames"][-1]
+        d = _draw_pic(f["pic"], mm)
+        white = [op for op in d["ops"] if op[0] == "line" and op[5] == d["geo"]["white"]]
+        assert white and all(0 <= x <= 159 for op in white for x in (op[1], op[3])), (mm, white)
+        heights = {op[2] for op in white if op[2] == op[4]}           # the two shafts, at their two heights
+        assert len(heights) == 2, (mm, white)
 
 def test_induction_button_shows_the_pole_toward_the_coil():
     plan = server.normalize_plan(presets.BY_ID["induction"])
@@ -952,7 +1030,8 @@ def _parity_fixtures() -> dict:
     pour = [T(0, REAGENT_PIC % (0.727, "e7f3ff", "liquid", 1, 0.167, "none", "Hydrochloric acid")), *_at_rest(40)]
     for deg in (20, 37, 38, 45, 60, 75, 90, 100, 150, 180):
         pour += [_tilted(deg), F(1000 + deg)]
-    pour += [_tilted(60, -1), F(2000), _tilted(60, -1), _tilted(0), F(2100)]       # past the scatter: the other side
+    # Past the scatter the other way: the mean of the last LAB_WIN samples turns over, then a flat board holds it.
+    pour += [_tilted(60, -1), F(1990), *[_tilted(60, -1)] * 8, F(2000), _tilted(60, -1), _tilted(0), F(2100)]
     fx["tilted: pouring"] = pour
     low = [T(0, REAGENT_PIC % (0.2, "2962ff", "liquid", 1, 0.5, "none", "Copper sulfate")), *_at_rest(20)]
     for deg in (10, 30, 50, 63, 70, 85, 89):                           # the surface meets the base
@@ -1136,34 +1215,34 @@ def _drop_ops(ops, geo):
 
 
 def test_titration_board_screen_draws_a_stream_once_drops_come_less_than_two_frames_apart():
-    # The shipped preset, tipped right over: 1.5 mL/s of 0.05 mL drops is 30 drops a second, under the
-    # engine's touching-drops rate, so the Tap readout says "drop by drop" (that physics stays). Drawn on
-    # the board's tick (project.yaml lab_tick_ms), that is about one drop a frame: they cannot be seen
-    # apart (sampling needs two frames a drop), so the board draws a stream.
-    plan = server.normalize_plan(presets.BY_ID["titration"])
-    f = run(plan, 2, TI_SCRIPT % (90, 0))["frames"][-1]
-    assert val(f, "Tap") == "drop by drop" and f["pic"]["fields"]["sw"] is False
-    dr = f["pic"]["fields"]["dr"]
+    # Fewer than two frames between drops and they cannot be seen apart (sampling): the board draws a
+    # stream even while the tap still drips. With the catalogue's tip the fastest dripping is 10 drops a
+    # second, 100 ms apart, three frames of the board's tick (project.yaml lab_tick_ms): drops. A wider tip
+    # drips faster: just below its jet onset, under two frames a drop, the board draws a stream while the
+    # Tap readout still says "drop by drop".
     fw = (LAB / "firmware" / "project.yaml").read_text()
     tick_us = int(re.search(r"lab_tick_ms = (\d+);", fw).group(1)) * 1000
-    period_us = 1e6 / dr
-    assert period_us < 2 * tick_us, (dr, tick_us)
     c = _screen_ctx()
-    token = c.eval("LabBoardScreen.encode(%s)" % json.dumps(f["pic"]))
-    script = [["g", 1000, token]] + [["F", 1000 + i * tick_us // 1000] for i in range(4)]
-    board = _paced(script, tick_us)
-    for fr in board["frames"]:
-        drops, streams = _drop_ops(fr["ops"], board["geo"])
-        assert streams and not drops, fr["ops"]
-    # The same flow on a screen that draws three frames a drop: drops, one by one.
-    fast = _paced(script, int(period_us / 3))
-    assert all(_drop_ops(fr["ops"], fast["geo"])[0] and not _drop_ops(fr["ops"], fast["geo"])[1] for fr in fast["frames"][1:])
-    # A knob burst (at the engine's own rate) on the board's tick: one stream segment where the drops are.
-    shut = c.eval("LabBoardScreen.encode(%s)" % json.dumps({**f["pic"], "fields": {**f["pic"]["fields"], "dr": 0}}))
-    burst = _paced([["g", 0, shut], ["e", 0, "edrop,n=20,r=32.759"], ["F", 100]], tick_us)
+    e = ctx()
+    for tip, drawn in (({}, "drops"), ({"tip_inner_mm": 2, "tip_outer_mm": 4}, "stream")):
+        p = {"tip_inner_mm": 1, "tip_outer_mm": 3, **tip}
+        jet = e.eval("LabEngine.jetFlow(%s)" % json.dumps(p))
+        tilt = 20 + 60 * math.sqrt(0.97 * jet / 1.5)              # 97 % of the onset: still dripping
+        f = run(one("titration", **tip), 1, TI_SCRIPT % (tilt, 0))["frames"][-1]
+        assert val(f, "Tap") == "drop by drop" and f["pic"]["fields"]["sw"] is False
+        period_us = 1e6 / f["pic"]["fields"]["dr"]
+        assert (period_us < 2 * tick_us) == (drawn == "stream"), (tip, period_us)
+        token = c.eval("LabBoardScreen.encode(%s)" % json.dumps(f["pic"]))
+        script = [["g", 1000, token]] + [["F", 1000 + i * tick_us // 1000] for i in range(4)]
+        board = _paced(script, tick_us)
+        for fr in board["frames"][1:]:
+            drops, streams = _drop_ops(fr["ops"], board["geo"])
+            assert (bool(streams) and not drops) if drawn == "stream" else (bool(drops) and not streams), (tip, fr["ops"])
+    # A burst of drops a tick apart, on the board's tick: one stream segment where they are.
+    shut = TITRATION_PIC % ("52616b", 1, 0.5, "0", 0, 0)
+    burst = _paced([["g", 0, shut], ["e", 0, "edrop,n=20,r=%.3f" % (1e6 / tick_us)], ["F", 100]], tick_us)
     drops, streams = _drop_ops(burst["frames"][0]["ops"], burst["geo"])
     assert len(streams) == 1 and not drops and streams[0][4] > streams[0][2], burst["frames"][0]["ops"]
-
 
 def test_page_copy_of_the_screen_tells_its_drawer_how_often_it_draws_a_new_moment():
     c = _screen_ctx()
@@ -2380,10 +2459,10 @@ def test_page_drives_a_board_in_the_firmware_s_own_words():
         step(knob=7 if i < 5 else 8)
     toks = sent()
     assert any(t.startswith("gV,m=t,") for t in toks)
-    # ... at the fastest rate drops stay apart: a 0.05 mL drop is d = (6 V / pi)^(1/3) mm across, and drops
-    # leaving the tip from rest 1/r apart are g / (2 r^2) apart, so r = sqrt(g / (2 d)) (g = engine.js's G).
-    d = (6 * 0.05 * 1000 / math.pi) ** (1 / 3)
-    assert [t for t in toks if t.startswith("e")] == ["edrop,n=20,r=%s" % ("%.3f" % math.sqrt(9810 / (2 * d))).rstrip("0")]
+    # ... as fast as the tip still drips: its jet onset (Clanet & Lasheras) over the drop's 0.05 mL.
+    tip = catalog.BY_ID["titration"]["params"]
+    r = _jet_flow_ml_s(tip["tip_inner_mm"]["def"], tip["tip_outer_mm"]["def"]) / 0.05
+    assert [t for t in toks if t.startswith("e")] == ["edrop,n=20,r=%s" % ("%.3f" % r).rstrip("0").rstrip(".")]
     # Back to an experiment with no picture: g0, and the text screen is sent again with it. (The magnet
     # now has a picture of its own, so the flame test is the one without.)
     c.eval("SENT = []")
