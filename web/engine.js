@@ -500,7 +500,8 @@
   // Drops or a stream, from the drop's own size: a drop of DROP_ML is a sphere DROP_MM across. One drop
   // leaves the tip, the next follows 1/rate later; both start from rest, so the gap between them is then
   // g / (2 rate^2). Once that gap is no bigger than a drop they run together: a stream, from
-  // STREAM_RATE drops a second. (Fewer drops are also what the board draws one by one.)
+  // STREAM_RATE drops a second. (The board's screen draws fewer one by one only while it shows each drop
+  // in at least two frames: web/boardscreen.js lab_blur.)
   var DROP_MM = Math.cbrt(6 * DROP_ML * 1000 / Math.PI);
   var STREAM_RATE = Math.sqrt(G * 1000 / (2 * DROP_MM));
   function titrationPh(p, v) {

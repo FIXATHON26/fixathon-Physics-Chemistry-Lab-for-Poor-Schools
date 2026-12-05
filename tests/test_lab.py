@@ -805,6 +805,7 @@ def test_induction_button_shows_the_pole_toward_the_coil():
 #   S <ax> <ay> <az>             one accelerometer sample, in mg
 #   D <mm>                       one distance reading, in mm (as the sensor gives it: 32767 for none)
 #   F <now>                      draw a frame at board time now (ms, unsigned 32-bit)
+#   P <us>                       the drawer draws every us microseconds while a picture moves (lab_pace)
 PARITY_JS = """
 function parityRun(script) {
   var B = LabBoardScreen, st = B.newState(), out = [];
@@ -817,6 +818,8 @@ function parityRun(script) {
       B.sense(st, +a[1], +a[2], +a[3]);
     } else if (ln.charAt(0) === 'D') {
       B.range(st, +ln.slice(2));
+    } else if (ln.charAt(0) === 'P') {
+      B.pace(st, +ln.slice(2));
     } else if (ln.charAt(0) === 'F') {
       var rec = new B.Recorder();
       out.push('frame ' + st.dirty);
@@ -868,6 +871,8 @@ int main(void) {
       if (sscanf(line + 1, "%%d %%d %%d", &ax, &ay, &az) == 3) lab_sense(&st, ax, ay, az);
     } else if (line[0] == 'D') {
       lab_range(&st, atoi(line + 2));
+    } else if (line[0] == 'P') {
+      lab_pace(&st, (uint32_t)strtoul(line + 2, NULL, 10));
     } else if (line[0] == 'F') {
       uint32_t now = (uint32_t)strtoul(line + 2, NULL, 10);
       printf("%%sframe %%d\n", first ? "" : "\n", st.dirty);
@@ -986,6 +991,25 @@ def _parity_fixtures() -> dict:
               F(2210), T(2300, "edrop"), F(2310), T(2400, "efoo,n=3,r=5"), F(2410),
               T(2500, "edrop,n=2.9,r=0.5"), *[F(2500 + ms) for ms in (0, 1000, 1999, 2000, 2400)]]
     fx["drop events across the clock's wrap"] = burst
+    # Drops or a stream by how often the drawer draws: the board's tick, a fast page, either side of two
+    # frames a drop (30 drops a second: 33 333 us apart), none known, and the longest the clock can say.
+    paced = [*_at_rest(20, 30), "P 33000", T(0, TITRATION_PIC % ("52616b", 1, 0.5, "30", 0, 0))]
+    for k, us in enumerate((33000, 10000, 16667, 16666, 0, 4294967295)):
+        paced += ["P %d" % us, F(10 * k), F(10 * k + 33)]
+    paced += ["P 33000", T(1000, TITRATION_PIC % ("52616b", 1, 0.5, "6", 0, 0)), F(1000), F(1033)]
+    paced += [T(2000, "edrop,n=20,r=32.759")] + [F(2000 + ms) for ms in (0, 31, 99, 200, 400, 600, 760, 1000)]
+    paced += ["P 10000", T(3000, "edrop,n=3,r=32.759")] + [F(3000 + ms) for ms in (0, 31, 99, 200)]
+    fx["titration: drops or a stream by the frame rate"] = paced
+    # A second burst while the first still runs: the drops still to come are kept (merged, later start),
+    # also across the clock's wrap and once the first has finished.
+    w = WRAP - 120
+    twice = [*_at_rest(20, 30), T(0, TITRATION_PIC % ("52616b", 1, 0.5, "0", 0, 0)),
+             T(100, "edrop,n=5,r=10"), F(100), F(160), T(250, "edrop,n=4,r=20")]
+    twice += [F(250 + ms) for ms in (0, 50, 100, 149, 150, 301, 310, 500, 800)]
+    twice += [T(w, "edrop,n=6,r=25"), F(w), T(w + 70, "edrop,n=2,r=25"), *[F((w + ms) % WRAP) for ms in (70, 150, 230, 400)],
+              T(5000, "edrop,n=2,r=40"), F(5000), F(5300), T(5400, "edrop,n=1,r=40"), F(5400), F(5410),
+              T(5500, "edrop,n=3,r=0"), T(5501, "edrop,n=0,r=9"), F(5502)]
+    fx["two drop bursts close together"] = twice
     # F pair: the gap from the board's own distance (none, covered, near, far, beyond the screen), like and
     # unlike poles, a force over its scale, and the numbers that make no picture.
     pair = [*_at_rest(5)]
@@ -1079,6 +1103,161 @@ def test_board_and_page_draw_the_same_screen_operation_for_operation():
     assert not streams(c_out["flat board: no stream"]) and streams(c_out["tilted: pouring"])
     assert "side=-1" in c_out["tilted: pouring"] and "side=1" in c_out["tilted: pouring"]
     assert c_out["titration"].count("fill 77 ") > 20 and "anim=1" in c_out["drop events across the clock's wrap"]
+    paced = c_out["titration: drops or a stream by the frame rate"]
+    assert "line 77 47 77 64 %d" % shine in paced and "fill 77 47 1 2 %d" % shine in paced     # a stream and drops
+    assert "frame" in c_out["two drop bursts close together"]
+
+
+DRAW_PACED = """
+function drawPaced(us, scriptJson) {
+  var B = LabBoardScreen, st = B.newState(), out = [];
+  B.sense(st, 0, 0, 1000); B.pace(st, us);
+  JSON.parse(scriptJson).forEach(function (s) {
+    if (s[0] === 'F') { var rec = new B.Recorder(); B.frame(st, s[1], rec); out.push({ops: rec.ops, burst: st.burst, anim: st.anim}); }
+    else B.take(st, s[0], s[2].slice(1), s[1]);
+  });
+  return JSON.stringify({frames: out, geo: B.geometry});
+}
+"""
+
+
+def _paced(script: list, us: int) -> dict:
+    """The page's copy of the board drawing a script of ['g' | 'e', now, token] and ['F', now], told it draws every us."""
+    c = _screen_ctx()
+    c.eval(DRAW_PACED)
+    return json.loads(c.eval("drawPaced")(us, json.dumps(script)))
+
+
+def _drop_ops(ops, geo):
+    """The falling titrant on the titration picture: drops (1 x 2 fills) and stream segments, under the tap."""
+    drops = [o for o in ops if o[0] == "fill" and o[1] == geo["tx"] and o[3:5] == [1, 2] and o[2] >= geo["tip"]]
+    streams = [o for o in ops if o[0] == "line" and o[1] == o[3] == geo["tx"] and o[2] >= geo["tip"] and o[5] == geo["shine"]]
+    return drops, streams
+
+
+def test_titration_board_screen_draws_a_stream_once_drops_come_less_than_two_frames_apart():
+    # The shipped preset, tipped right over: 1.5 mL/s of 0.05 mL drops is 30 drops a second, under the
+    # engine's touching-drops rate, so the Tap readout says "drop by drop" (that physics stays). Drawn on
+    # the board's tick (project.yaml lab_tick_ms), that is about one drop a frame: they cannot be seen
+    # apart (sampling needs two frames a drop), so the board draws a stream.
+    plan = server.normalize_plan(presets.BY_ID["titration"])
+    f = run(plan, 2, TI_SCRIPT % (90, 0))["frames"][-1]
+    assert val(f, "Tap") == "drop by drop" and f["pic"]["fields"]["sw"] is False
+    dr = f["pic"]["fields"]["dr"]
+    fw = (LAB / "firmware" / "project.yaml").read_text()
+    tick_us = int(re.search(r"lab_tick_ms = (\d+);", fw).group(1)) * 1000
+    period_us = 1e6 / dr
+    assert period_us < 2 * tick_us, (dr, tick_us)
+    c = _screen_ctx()
+    token = c.eval("LabBoardScreen.encode(%s)" % json.dumps(f["pic"]))
+    script = [["g", 1000, token]] + [["F", 1000 + i * tick_us // 1000] for i in range(4)]
+    board = _paced(script, tick_us)
+    for fr in board["frames"]:
+        drops, streams = _drop_ops(fr["ops"], board["geo"])
+        assert streams and not drops, fr["ops"]
+    # The same flow on a screen that draws three frames a drop: drops, one by one.
+    fast = _paced(script, int(period_us / 3))
+    assert all(_drop_ops(fr["ops"], fast["geo"])[0] and not _drop_ops(fr["ops"], fast["geo"])[1] for fr in fast["frames"][1:])
+    # A knob burst (at the engine's own rate) on the board's tick: one stream segment where the drops are.
+    shut = c.eval("LabBoardScreen.encode(%s)" % json.dumps({**f["pic"], "fields": {**f["pic"]["fields"], "dr": 0}}))
+    burst = _paced([["g", 0, shut], ["e", 0, "edrop,n=20,r=32.759"], ["F", 100]], tick_us)
+    drops, streams = _drop_ops(burst["frames"][0]["ops"], burst["geo"])
+    assert len(streams) == 1 and not drops and streams[0][4] > streams[0][2], burst["frames"][0]["ops"]
+
+
+def test_page_copy_of_the_screen_tells_its_drawer_how_often_it_draws_a_new_moment():
+    c = _screen_ctx()
+    c.eval("""function mockPace(nowsJson) {
+      var m = new LabBoardScreen.Mock(), input = {ax: 0, ay: 0, az: 1, dist: null};
+      JSON.parse(nowsJson).forEach(function (t) { m.update('gV,m=t,dr=30', '', [], input, t); });
+      return m.st.frameUs;
+    }""")
+    pace = lambda nows: c.eval("mockPace")(json.dumps(nows))
+    assert pace([1000 + 33 * i for i in range(20)]) == 33000                 # the board's clock, a line a tick
+    # Page frames twice per clock reading draw the same moment; a hidden tab's pause is one gap of many.
+    assert pace([1000 + 33 * (i // 2) for i in range(40)]) == 33000
+    assert pace([1000 + 17 * i + (5000 if i > 10 else 0) for i in range(20)]) == 17000
+
+
+def test_board_tells_its_drawer_how_often_it_draws_from_its_tick_and_its_drawing_time():
+    fizz = REAGENT_PIC % (0.5, "ff2d95", "liquid", 0, 0.3, "fizz", "Fizz")
+    got = _board_run(["T g 0 " + fizz[1:], "R", "K 33 1000", "R", "K 66 80000", "R", "K 99 1000", "K 132 1000", "K 165 1000", "R"])
+    # Before any drawing: not known. A quick drawing: once a tick. An 80 ms one: its own 80 ms (the ticks it
+    # held up come straight after it) and the 2 ticks it then waits.
+    assert got == ["pace 0", "draw picture", "pace 33000", "draw picture", "pace %d" % (80000 + 2 * 33000),
+                   "skip", "skip", "draw picture", "pace 33000"], got
+
+
+def test_drop_rate_is_sent_only_when_a_drop_would_move_a_pixel():
+    c = _screen_ctx()
+    geo = json.loads(c.eval("JSON.stringify(LabBoardScreen.geometry)"))
+    step = 1 / (2 * geo["fallPx"])                               # relative: under 1 px over the longest fall
+    enc = lambda dr: c.eval("LabBoardScreen.encode({kind: 'V', fields: {m: 't', dr: %r}})" % dr)
+    for k in (-60, 0, 75, 160):
+        v = (1 + step) ** k
+        same = {enc(v * (1 + j * step / 5)) for j in (-1, 0, 1)}
+        assert len(same) == 1, (v, same)                         # a jittering tilt sends nothing new
+        assert enc(v) != enc(v * (1 + 2 * step))                 # a real change does
+    for v in (0.1234, 1, 6.02, 29.9, 30.1, 32.76):
+        sent = float(enc(v).split("dr=")[1])
+        assert abs(sent / v - 1) <= step / 2 + 1e-3 / v, (v, sent)   # within half a step (and the 3 decimals)
+    assert enc(0).endswith("dr=0")
+
+
+def test_board_screen_encoder_refuses_what_the_board_cannot_hold():
+    c = _screen_ctx()
+    src = (LAB / "web" / "boardscreen.js").read_text()
+    vlen = int(re.search(r"LAB_VLEN = (\d+)", src).group(1))
+    most = int(re.search(r"var LAB_NUM_MAX = (\d+)", src).group(1)) / 1000
+
+    def enc(fields):
+        try:
+            return c.eval("LabBoardScreen.encode({kind: 'F', fields: %s})" % json.dumps(fields))
+        except Exception as e:                                   # quickjs raises the page's Error
+            return "refused: %s" % e
+    assert enc({"x": most}) == "gF,x=%s" % ("%.3f" % most) and enc({"x": -most}).startswith("gF,x=-")
+    for bad in ({"x": most + 0.001}, {"x": -most - 0.001}, {"x": 3e6}, {"x": 1e8}, {"m": "a" * (vlen + 1)}):
+        assert enc(bad).startswith("refused"), bad
+    assert not enc({"m": "a" * vlen}).startswith("refused")
+    ev = lambda f: c.eval("try { LabBoardScreen.encodeEvent({name: 'drop', fields: %s}) } catch (e) { 'refused' }" % json.dumps(f))
+    assert ev({"n": 3e6}) == "refused" and ev({"n": 20}) == "edrop,n=20"
+
+
+def test_board_keeps_the_drops_still_to_come_when_a_second_burst_follows():
+    # 5 drops at 10 a second from 100 ms; at 250 ms two have left the tap; 4 more at 20 a second: the 3 left
+    # and the 4 new leave from 250 ms at the new rate, the last at 250 + 6 x 50 = 550 ms.
+    pic = TITRATION_PIC % ("52616b", 1, 0.5, "0", 0, 0)
+    r = _paced([["g", 0, pic], ["e", 100, "edrop,n=5,r=10"], ["F", 249], ["e", 250, "edrop,n=4,r=20"], ["F", 250],
+                ["F", 552], ["F", 549]], 0)
+    assert [fr["burst"] for fr in r["frames"]] == [5, 7, 7, 7]
+    near_tap = [d for d in _drop_ops(r["frames"][2]["ops"], r["geo"])[0] if d[2] <= r["geo"]["tip"] + 1]
+    assert near_tap and r["frames"][2]["anim"] == 1, r["frames"][2]["ops"]     # the 7th drop has just left
+    # A malformed event (no rate, no drops) neither starts a burst nor stops the one running.
+    r = _paced([["g", 0, pic], ["e", 0, "edrop,n=3,r=5"], ["e", 10, "edrop,n=3"], ["e", 11, "edrop,n=0,r=5"], ["F", 12]], 0)
+    assert r["frames"][0]["burst"] == 3
+
+
+def test_page_shows_the_text_when_the_board_screen_s_picture_cannot_be_written():
+    c, pump, load = _page()
+    c.eval("""PORT.writable.getWriter = function () { return {releaseLock: function () {},
+        write: function (s) { SENT.push([T, s]); feed('{"type":"ack","payload":{"action":"fx","ok":true}}\\n'); return Promise.resolve(); }}; };""")
+    load("titration")
+    c.eval("fire('connect', 'click')")
+    pump()
+    c.eval("var REAL_ENCODE = LabBoardScreen.encode; LabBoardScreen.encode = function () { throw new Error('not a finite number: NaN'); }")
+    c.eval("SENT.length = 0")
+    for _ in range(30):                                  # a second: the text goes out within its 0.25 s
+        c.eval("frames(1)")                                  # the frame goes on: no throw
+        pump()
+    sent = [json.loads(s)["value"] for _, s in json.loads(c.eval("JSON.stringify(SENT)"))]
+    toks = ";".join(sent).split(";")
+    assert "g0" in toks and any(t.startswith("d") for t in toks), sent
+    assert c.eval("els.notice.textContent").startswith("The board screen shows text") and "NaN" in c.eval("els.notice.textContent")
+    assert any(t.startswith("p") for t in toks)              # the lights still go out
+    c.eval("LabBoardScreen.encode = REAL_ENCODE")
+    c.eval("frames(2)")
+    pump()
+    assert c.eval("els.notice.textContent") == ""
 
 
 # ---- the board's side of the screen, around the drawer ----
@@ -1122,13 +1301,15 @@ int main(void) {
       unsigned long now;
       int hosted;
       if (sscanf(line + 1, "%%d %%lu", &hosted, &now) == 2) lab_silence(&st, hosted, (uint32_t)now);
+    } else if (line[0] == 'R') {                      /* R: how often the drawer was told it draws */
+      printf("pace %%lu\n", (unsigned long)st.frameUs);
     } else if (line[0] == 'K') {                      /* K <now> <us>: one telemetry tick; a drawing takes us */
       unsigned long now, us;
       if (sscanf(line + 1, "%%lu %%lu", &now, &us) != 2) continue;
       if (lab_due(&s, &st)) {
         ops = 0; text_screen = 0;
         lab_frame(&st, (uint32_t)now, &g);
-        lab_drawn(&s, (uint32_t)us, 33000);
+        lab_drawn(&s, &st, (uint32_t)us, 33000);
         printf("draw %%s\n", text_screen ? "text" : "picture");
       } else {
         printf("skip\n");

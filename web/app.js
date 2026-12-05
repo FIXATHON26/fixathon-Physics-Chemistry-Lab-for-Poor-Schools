@@ -253,11 +253,24 @@
 
   // What the board's small screen is sent: the picture (g), its text fallback (d) and the one-shot events
   // (e), all in the firmware's own words. The page's copy of the screen draws from the same strings.
+  // A picture or an event that cannot be written (a value that is not a number, or more than the board
+  // holds) must not stop the frame: the screen falls back to the text (g0 and d), the event is left out,
+  // and a notice says so (once, until it is fixed).
+  var screenTrouble = '', SCREEN_TEXT = 'The board screen shows text instead of the picture';
   function screenTokens(O) {
-    var BS = window.LabBoardScreen, L = O.lcd, d = null;
+    var BS = window.LabBoardScreen, L = O.lcd, d = null, g = 'g0', e = [], trouble = '';
     if (L) d = 'd' + hexOf(L.color) + ('0' + Math.round(clamp(L.level, 0, 1) * 99)).slice(-2) +
                '|' + plain(L.title, 20) + '|' + plain(L.big, 10) + '|' + plain(L.note, 20);
-    return { g: BS.encode(O.pic, plain), d: d, e: O.events.map(BS.encodeEvent) };
+    try { g = BS.encode(O.pic, plain); } catch (err) { trouble = err.message || String(err); }
+    O.events.forEach(function (ev) {
+      try { e.push(BS.encodeEvent(ev)); } catch (err) { trouble = trouble || err.message || String(err); }
+    });
+    if (trouble !== screenTrouble) {
+      if (trouble) notice(SCREEN_TEXT + ' (' + trouble + ').');
+      else if ($('notice').textContent.indexOf(SCREEN_TEXT) === 0) notice('');
+      screenTrouble = trouble;
+    }
+    return { g: g, d: d, e: e };
   }
 
   // One action per frame at most, carrying only what changed, and only once the

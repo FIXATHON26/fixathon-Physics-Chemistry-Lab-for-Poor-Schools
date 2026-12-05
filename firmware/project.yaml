@@ -121,6 +121,7 @@ code:
       int32_t burst, burstRate;
       uint32_t burstAt;
       int dirty, anim;
+      uint32_t frameUs;                               // how often the drawer draws while a picture moves, us; 0: not known
       int mm;                                         // the board's own distance, mm; -1: no reading
       int gasOn, gasN;                                // the gas: its dots, 1/256 px, moved in fixed steps
       uint32_t gasAt, gasHits;
@@ -229,6 +230,22 @@ code:
       memset(st, 0, sizeof *st);
       st->side = 1; st->dirty = 1; st->mm = -1;
     }
+    // How often the drawer draws while a picture moves (see lab_pace in web/boardscreen.js): set from the
+    // tick and the measured drawing time (lab_drawn).
+    static void lab_pace(LabState *st, uint32_t us) { st->frameUs = us; }
+    // Whether things that come every `rate` (a second, in thousandths) can be seen apart: only with at least
+    // two frames between them (sampling). Fewer, and a run of drops is drawn as a stream.
+    static int lab_blur(const LabState *st, int32_t rate) {
+      return st->frameUs > 0 && lab_fdiv(1000000000, rate) < 2 * (int64_t)st->frameUs;
+    }
+    // How many drops of the burst have left the tap by now: drop j leaves at burstAt + j / rate.
+    static int32_t lab_released(const LabState *st, uint32_t now) {
+      if (st->burst <= 0) return 0;
+      int32_t e = (int32_t)(now - st->burstAt);
+      if (e < 0) return 0;
+      if (e >= lab_fdiv((int64_t)(st->burst - 1) * 1000000, st->burstRate)) return st->burst;
+      return (int32_t)lab_fdiv(((int64_t)e + 1) * st->burstRate + 1000000 - 1, 1000000);
+    }
     static int lab_kv(const char *s, int i, int n, LabKV *into, int stop) {   // (,<key>=<val>)* from s[i]
       while (i < n && s[i] == ',' && into->nkv < LAB_KV) {
         int a = ++i, eq = -1;
@@ -268,11 +285,15 @@ code:
         while (i < n && s[i] != ',') i++;
         lab_kv(s, i, n, &ev, 0);
         if (n >= 4 && strncmp(s, "drop", 4) == 0 && (n == 4 || s[4] == ',')) {
-          st->burst = (int32_t)lab_idiv(lab_num(&ev, "n", 0), 1000);
-          st->burstRate = lab_num(&ev, "r", 0);
-          st->burstAt = now;
-          if (st->burstRate <= 0) st->burst = 0;
-          st->dirty = 1;
+          int32_t nd = (int32_t)lab_idiv(lab_num(&ev, "n", 0), 1000), rate = lab_num(&ev, "r", 0);
+          // A burst that comes while one is still running adds to the drops still to leave the tap.
+          if (nd > 0 && rate > 0) {
+            int32_t sum = st->burst - lab_released(st, now) + nd, most = (int32_t)lab_idiv(LAB_NUM_MAX, 1000);
+            st->burst = sum > most ? most : sum;
+            st->burstRate = rate;
+            st->burstAt = now;
+            st->dirty = 1;
+          }
         }
         return;
       }
@@ -563,7 +584,7 @@ code:
       g->line(g, lab_fx_l(LAB_FBOT), LAB_FBOT, lab_fx_r(LAB_FBOT), LAB_FBOT, LAB_GLASS);
       int32_t dr = lab_num(&st->kv, "dr", 0);
       int fallPx = top - LAB_TIP;
-      if (lab_num(&st->kv, "sw", 0) > 0) g->line(g, LAB_TX, LAB_TIP, LAB_TX, top, drop);
+      if (lab_num(&st->kv, "sw", 0) > 0 || (dr > 0 && lab_blur(st, dr))) g->line(g, LAB_TX, LAB_TIP, LAB_TX, top, drop);
       else if (dr > 0 && fallPx > 0) {
         int32_t P = (int32_t)lab_fdiv(1000000, dr);
         if (P < 1) P = 1;
@@ -578,16 +599,20 @@ code:
         st->anim = 1;
       }
       if (st->burst > 0 && fallPx > 0) {
-        int left = 0;
-        for (j = 0; j < st->burst; j++) {
+        // The drops out of the tap, newest first: each older one is further down, so the first to have
+        // landed ends the run. Seen apart they are drops; too close in time (lab_blur), one stream.
+        int32_t out = lab_released(st, now);
+        int blur = lab_blur(st, st->burstRate), y0 = -1, y1 = -1;
+        for (j = out - 1; j >= 0; j--) {
           uint32_t at = st->burstAt + (uint32_t)lab_fdiv((int64_t)j * 1000000, st->burstRate);
-          if ((int32_t)(now - at) < 0) { left = 1; continue; }
           y = lab_fall(now - at);
-          if (y >= fallPx) continue;
-          left = 1;
-          g->fill(g, LAB_TX, LAB_TIP + y, 1, 2, drop);
+          if (y >= fallPx) break;
+          if (y0 < 0) y0 = y;
+          y1 = y;
+          if (!blur) g->fill(g, LAB_TX, LAB_TIP + y, 1, 2, drop);
         }
-        if (left) st->anim = 1;
+        if (blur && y0 >= 0) g->line(g, LAB_TX, LAB_TIP + y0, LAB_TX, LAB_TIP + (y1 + 1 < fallPx ? y1 + 1 : fallPx), drop);
+        if (out < st->burst || y0 >= 0) st->anim = 1;
       }
       if (lab_num(&st->kv, "en", 0) > 0) g->text(g, 136, 10, 1, LAB_WHITE, "END");
     }
@@ -895,9 +920,14 @@ code:
       if (s->wait > 0) { s->wait--; return 0; }
       return st->dirty || st->anim;
     }
-    static void lab_drawn(LabSched *s, uint32_t us, uint32_t tickUs) {
+    // The drawer is told how often it draws while a picture moves (lab_pace): once a tick, or, after a
+    // drawing longer than a tick, the drawing's own time (the ticks it held up come straight after it)
+    // and then the ticks it waits.
+    static void lab_drawn(LabSched *s, LabState *st, uint32_t us, uint32_t tickUs) {
       s->drawUs = us;
       s->wait = tickUs > 0 && us > tickUs ? (int)((us + tickUs - 1) / tickUs) - 1 : 0;
+      uint32_t every = us + (uint32_t)s->wait * tickUs;
+      lab_pace(st, every > tickUs ? every : tickUs);
     }
     // The page has gone quiet (closed, unplugged): its picture goes, and the board's own text screen (the
     // last d text, or the magnet working by itself) shows again.
@@ -972,9 +1002,9 @@ code:
         int v = (int)(20 + 235 * f);
         if (lab_mode == 1) led.setAll(v, 0, 0); else led.setAll(0, 0, v);
         led.show();
-        static unsigned long lab_drawn = 0;
-        if (millis() - lab_drawn > 250) {
-          lab_drawn = millis();
+        static unsigned long lab_said_at = 0;         // when the magnet's own text screen was last written
+        if (millis() - lab_said_at > 250) {
+          lab_said_at = millis();
           char pct[8];
           snprintf(pct, sizeof pct, "%d%%", (int)(f * 100));
           lab_screen(lab_mode == 1 ? 255 : 0, 0, lab_mode == 1 ? 0 : 255, (int)(f * 99),
@@ -1009,7 +1039,7 @@ code:
         unsigned long t0 = micros();
         lab_frame(&lab_st, (uint32_t)millis(), &lab_gfx);
         scr.display();
-        lab_drawn(&lab_sched, (uint32_t)(micros() - t0), lab_tick_ms * 1000);
+        lab_drawn(&lab_sched, &lab_st, (uint32_t)(micros() - t0), lab_tick_ms * 1000);
       }
     }
 

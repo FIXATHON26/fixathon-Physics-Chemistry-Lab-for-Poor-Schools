@@ -200,7 +200,7 @@ EFFECTS = [
        far_mm=N(500, 50, 4000, "distance where a linear force is gone; the far end of the board's picture"),
        # 75 mm: the common school pair of bar magnets (75 x 15 x 5 mm in suppliers' lists; from memory, not checked).
        magnet_mm=N(75, 10, 300, "length of each bar magnet, pole to pole (the board's picture uses the pole model)"),
-       color=C("#ff1744", "light colour"),
+       color=C("#ff1744", "light colour (not for magnets: they glow in the north pole's red)"),
        vibrate=B(True, "vibration follows the force"),
        sound=B(False, "pitch follows the force")),
     fx("reaction_force", "physics", "Reaction force (Newton's third law)",

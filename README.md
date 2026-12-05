@@ -204,6 +204,12 @@ the brighter it glows, by an inverse-square law. This works with no laptop at al
 two power banks. With one board on the laptop, the page draws both magnets with the
 force arrows and the chart. With only one board, point it at a wall or a hand.
 
+On the page (effect `force_field`) the force follows its law at every distance the sensor
+reads: it no longer drops to nothing at `far_mm`, for magnets, gravity and electric force
+alike, since an inverse-square or inverse law has no end (a linear law still reaches nothing
+at `far_mm`). A magnet's lights are the north pole's red whatever `color` says; `color` still
+sets the lights of the gravity, electric and generic kinds.
+
 ## What it costs, and what else exists
 
 One station is one board and a laptop the school already has; a group of students shares it.

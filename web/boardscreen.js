@@ -134,8 +134,22 @@
   function lab_new() {
     return { kind: '', kv: lab_kvnew(), text: ['', ''], ntext: 0, dcol: 0, dlevel: 0, d1: '', d2: '', d3: '',
              tilt: 0, side: 1, prev: 0, havePrev: 0, ss: 0, nss: 0, wins: [0, 0, 0, 0, 0, 0, 0, 0], nwins: 0, wi: 0,
-             fx: '', fxAt: 0, burst: 0, burstRate: 0, burstAt: 0, dirty: 1, anim: 0, mm: -1,
+             fx: '', fxAt: 0, burst: 0, burstRate: 0, burstAt: 0, dirty: 1, anim: 0, mm: -1, frameUs: 0,
              gasOn: 0, gasN: 0, gasAt: 0, gasHits: 0, gx: [], gy: [], gvx: [], gvy: [] };
+  }
+  // How often the drawer draws while a picture moves, in microseconds (0: not known yet). The board sets it
+  // from its tick and its measured drawing time (lab_drawn), the page's copy from its own frames.
+  function lab_pace(st, us) { st.frameUs = us >>> 0; }
+  // Whether things that come every `rate` (a second, in thousandths) can be seen apart: only with at least
+  // two frames between them (sampling). Fewer, and a run of drops is drawn as a stream.
+  function lab_blur(st, rate) { return st.frameUs > 0 && lab_fdiv(1000000000, rate) < 2 * st.frameUs; }   // C: 64 bits
+  // How many drops of the burst have left the tap by now: drop j leaves at burstAt + j / rate.
+  function lab_released(st, now) {
+    if (st.burst <= 0) return 0;
+    var e = (now - st.burstAt) | 0;               // C: (int32_t)(now - burstAt), the clock wraps
+    if (e < 0) return 0;
+    if (e >= lab_fdiv((st.burst - 1) * 1000000, st.burstRate)) return st.burst;   // C: 64 bits
+    return lab_fdiv((e + 1) * st.burstRate + 1000000 - 1, 1000000);   // the j with j * 1e6 < (e + 1) * rate; C: 64 bits
   }
   function lab_kv(s, i, n, into, stop) {         // (,<key>=<val>)* from s[i]; returns where it stopped
     while (i < n && s.charAt(i) === ',' && into.nkv < LAB_KV) {
@@ -172,11 +186,16 @@
       while (i < n && s.charAt(i) !== ',') i++;
       lab_kv(s, i, n, ev, 0);
       if (n >= 4 && s.substr(0, 4) === 'drop' && (n === 4 || s.charAt(4) === ',')) {
-        st.burst = lab_idiv(lab_num(ev, 'n', 0), 1000);
-        st.burstRate = lab_num(ev, 'r', 0);
-        st.burstAt = now;
-        if (st.burstRate <= 0) st.burst = 0;
-        st.dirty = 1;
+        var nd = lab_idiv(lab_num(ev, 'n', 0), 1000), rate = lab_num(ev, 'r', 0);
+        // A burst that comes while one is still running adds to the drops still to leave the tap: their sum
+        // leaves from now, at the new rate (at most as many as a number on the wire can count).
+        if (nd > 0 && rate > 0) {
+          var sum = st.burst - lab_released(st, now) + nd, most = lab_idiv(LAB_NUM_MAX, 1000);
+          st.burst = sum > most ? most : sum;
+          st.burstRate = rate;
+          st.burstAt = now;
+          st.dirty = 1;
+        }
       }
       return;
     }
@@ -468,7 +487,7 @@
     g.line(LAB_TX + 4, LAB_FNECK, lab_fx_r(LAB_FBOT), LAB_FBOT, LAB_GLASS);
     g.line(lab_fx_l(LAB_FBOT), LAB_FBOT, lab_fx_r(LAB_FBOT), LAB_FBOT, LAB_GLASS);
     var dr = lab_num(st.kv, 'dr', 0), fallPx = top - LAB_TIP;
-    if (lab_num(st.kv, 'sw', 0) > 0) g.line(LAB_TX, LAB_TIP, LAB_TX, top, drop);
+    if (lab_num(st.kv, 'sw', 0) > 0 || (dr > 0 && lab_blur(st, dr))) g.line(LAB_TX, LAB_TIP, LAB_TX, top, drop);
     else if (dr > 0 && fallPx > 0) {
       var P = lab_fdiv(1000000, dr);             // ms between drops (dr is drops a second, in thousandths)
       if (P < 1) P = 1;
@@ -483,17 +502,20 @@
       st.anim = 1;
     }
     if (st.burst > 0 && fallPx > 0) {
-      var left = 0;
-      for (j = 0; j < st.burst; j++) {
+      // The drops out of the tap, newest first: each older one is further down, so the first to have
+      // landed ends the run. Seen apart they are drops; too close in time (lab_blur), one stream.
+      var out = lab_released(st, now), blur = lab_blur(st, st.burstRate), y0 = -1, y1 = -1;
+      for (j = out - 1; j >= 0; j--) {
         // C mirror: j * 1000000 needs 64 bits; the sum wraps as the 32-bit clock does.
         var at = (st.burstAt + lab_fdiv(j * 1000000, st.burstRate)) >>> 0;
-        if (((now - at) | 0) < 0) { left = 1; continue; }
         y = lab_fall((now - at) >>> 0);
-        if (y >= fallPx) continue;
-        left = 1;
-        g.fill(LAB_TX, LAB_TIP + y, 1, 2, drop);
+        if (y >= fallPx) break;
+        if (y0 < 0) y0 = y;
+        y1 = y;
+        if (!blur) g.fill(LAB_TX, LAB_TIP + y, 1, 2, drop);
       }
-      if (left) st.anim = 1;
+      if (blur && y0 >= 0) g.line(LAB_TX, LAB_TIP + y0, LAB_TX, LAB_TIP + (y1 + 1 < fallPx ? y1 + 1 : fallPx), drop);
+      if (out < st.burst || y0 >= 0) st.anim = 1;
     }
     if (lab_num(st.kv, 'en', 0) > 0) g.text(136, 10, 1, LAB_WHITE, 'END');
   }
@@ -794,14 +816,21 @@
   // How finely each value is drawn: steps per unit. A value is rounded to this before it is sent, so a
   // change too small to move a pixel is no change and sends nothing. hl drives the small beaker's surface,
   // which the drawer works out to 1/16 px of its 36 px height; the others are fills over that many px.
+  // dr, the drops a second, is drawn through its period: a relative step s in it moves the k-th drop back,
+  // of age a = phase + k / dr, by about 2 y(a) s px (y = g a^2 / 2), so a drop that has fallen the whole
+  // way, LAB_FALL_PX, moves under 1 px when s < 1 / (2 LAB_FALL_PX). It is sent on that ratio's grid.
+  // (The drawer times the drops from the clock's zero, so a value that does change re-times them.)
+  var LAB_FALL_PX = LAB_FBOT - 1 - LAB_TIP;          // the longest fall: tap to the bottom of an empty flask
   var RES = {
-    V: { hl: 36 * 16, bl: 24, hg: 12, fl: 16, bu: 29, cs: 3 },
+    V: { hl: 36 * 16, bl: 24, hg: 12, fl: 16, bu: 29, cs: 3, dr: { ratio: 1 + 1 / (2 * LAB_FALL_PX) } },
     F: { f: 20, an: 1, nd: 60 },                  // force arrow up to 20 px; magnet angle in degrees; needle 60 degrees
     P: { v: LAB_GL }                              // the piston's place over the cylinder's px
   };
-  // The one fixed-point formatter of the wire: up to 3 decimals, no exponent, never NaN or infinite.
+  // The one fixed-point formatter of the wire: up to 3 decimals, no exponent, never NaN or infinite, and
+  // never more than the board holds (thousandths in 32 bits, LAB_NUM_MAX).
   function fixed(x) {
-    if (typeof x !== 'number' || !isFinite(x) || Math.abs(x) >= 1e9) throw new Error('board screen: not a finite number: ' + x);
+    if (typeof x !== 'number' || !isFinite(x)) throw new Error('board screen: not a finite number: ' + x);
+    if (Math.abs(x) > LAB_NUM_MAX / 1000) throw new Error('board screen: beyond what the board holds: ' + x);
     var s = x.toFixed(3).replace(/\.?0+$/, '');
     return s === '-0' ? '0' : s;
   }
@@ -815,6 +844,11 @@
     return h2(q(c[0], 5)) + h2(q(c[1], 6)) + h2(q(c[2], 5));
   }
   function wireValue(kind, key, v) {
+    var s = wireText(kind, key, v);
+    if (s.length > LAB_VLEN) throw new Error('board screen: longer than the board keeps (' + LAB_VLEN + '): ' + key + '=' + s);
+    return s;
+  }
+  function wireText(kind, key, v) {
     if (Array.isArray(v)) return hex565(v);
     if (typeof v === 'boolean') return v ? '1' : '0';
     if (typeof v === 'string') {
@@ -822,6 +856,11 @@
       return v;
     }
     var res = (RES[kind] || {})[key];
+    if (res && res.ratio) {                       // on a geometric grid (a step relative to the value)
+      if (typeof v !== 'number' || !isFinite(v) || v <= 0) return fixed(v);
+      var lr = Math.log(res.ratio);
+      return fixed(Math.exp(Math.round(Math.log(v) / lr) * lr));
+    }
     return fixed(res ? Math.round(v * res) / res : v);
   }
   // Text for the screen: its font is ASCII, and ; and | are the wire's separators.
@@ -1074,10 +1113,19 @@
 
   // The page's copy of the board: the same tokens the board is sent (or would be), the page's own inputs
   // for what the board works out by itself (from telemetry, or the simulator with no board).
-  function Mock() { this.st = lab_new(); this.ras = new Raster(); this.g = ''; this.d = ''; }
+  function Mock() { this.st = lab_new(); this.ras = new Raster(); this.g = ''; this.d = ''; this.at = -1; this.gaps = []; }
   // tokens: g and d strings (taken only when they change, as the board is sent them) and e events.
   Mock.prototype.update = function (g, d, events, input, now) {
     now = Math.max(0, Math.round(now)) >>> 0;
+    // How often this copy draws a new moment (frames on the same clock reading draw the same picture):
+    // the median of its last LAB_WIN gaps, so a pause (a hidden tab) or one late frame does not count.
+    if (this.at >= 0 && now !== this.at) {
+      this.gaps.push(((now - this.at) >>> 0) * 1000);
+      if (this.gaps.length > LAB_WIN) this.gaps.shift();
+      var sorted = this.gaps.slice().sort(function (a, b) { return a - b; });
+      lab_pace(this.st, sorted[sorted.length >> 1]);
+    }
+    this.at = now;
     if (d && d !== this.d) { this.d = d; lab_take(this.st, 'd', d.slice(1), now); }
     if (g && g !== this.g) { this.g = g; lab_take(this.st, 'g', g.slice(1), now); }
     (events || []).forEach(function (e) { lab_take(this.st, 'e', e.slice(1), now); }, this);
@@ -1098,11 +1146,11 @@
 
   root.LabBoardScreen = {
     W: LAB_W, H: LAB_H, RES: RES, fixed: fixed, hex565: hex565, encode: encode, encodeEvent: encodeEvent,
-    newState: lab_new, take: lab_take, sense: lab_sense, range: lab_range, frame: lab_frame, tint: lab_tint, rgb565: lab_rgb565,
+    newState: lab_new, take: lab_take, pace: lab_pace, sense: lab_sense, range: lab_range, frame: lab_frame, tint: lab_tint, rgb565: lab_rgb565,
     Recorder: Recorder, Raster: Raster, Mock: Mock,
     // the drawer's geometry, for tests that look at its pixels
     geometry: { lipX: LAB_LIPX, lipY: LAB_LIPY, handH: LAB_HANDH, bx0: LAB_BX0, bx1: LAB_BX1, btop: LAB_BTOP, bbot: LAB_BBOT,
-                tx: LAB_TX, tip: LAB_TIP, fbot: LAB_FBOT, longAxis: LAB_LONG_AXIS, longSign: LAB_LONG_SIGN,
+                tx: LAB_TX, tip: LAB_TIP, fbot: LAB_FBOT, fallPx: LAB_FALL_PX, longAxis: LAB_LONG_AXIS, longSign: LAB_LONG_SIGN,
                 glass: LAB_GLASS, shine: LAB_SHINE,
                 mxc: LAB_MXC, caxy: LAB_CAXY, crad: LAB_CRAD, fluxK: LAB_FLUXK, field: LAB_FIELD, yellow: LAB_YELLOW,
                 gx0: LAB_GX0, gy0: LAB_GY0, gy1: LAB_GY1, gl: LAB_GL, measured: LAB_MEASURED, white: LAB_WHITE }
