@@ -48,7 +48,8 @@ function run(planJson, secs, scriptSrc) {
     out.clicks += O.clicks; out.beeps += O.beeps.length; if (O.tone) out.tones++;
     if (O.msg && out.msgs.indexOf(O.msg) < 0) out.msgs.push(O.msg);
     out.frames.push({t: t, vib: O.vib, px: O.px[4].slice(), sum: O.px.reduce(function (a, p) { return a + p[0] + p[1] + p[2]; }, 0),
-                     reads: O.reads, tone: O.tone, scene: O.scene && O.scene.kind === 'pour' ? O.scene : null, lcd: O.lcd, grid: O.px, plots: O.plots, msg: O.msg});
+                     reads: O.reads, tone: O.tone, scene: O.scene && O.scene.kind === 'pour' ? O.scene : null, lcd: O.lcd, grid: O.px, plots: O.plots, msg: O.msg,
+                     pic: O.pic, events: O.events});
   }
   return JSON.stringify(out);
 }
@@ -470,6 +471,177 @@ def test_titration_magnified_particles_do_not_cover_each_other():
                 for b in parts[j]:
                     d = ((a[0] - b[0]) ** 2 + (a[1] - b[1]) ** 2) ** 0.5
                     assert d >= a[2] + b[2], (i, j, round(d, 2), round(a[2] + b[2], 2))
+
+
+# ---- pouring from the beaker's shape (D3) and the board's picture of it ----
+# The small beaker in the hand is a 100 mL low-form beaker, 50 mm across and 70 mm high (ISO 3819);
+# full is its 100 mL. In the side view the liquid's area is conserved as it tips: it reaches the lip at
+# tan = 2 h (1 - l) / w while the surface meets both walls (l >= 1/2), at tan = h / (2 l w) once it
+# meets the base.
+BEAKER_W, BEAKER_H, BEAKER_ML = 50, 70, 100
+BEAKER_FULL = BEAKER_ML * 1000 / (math.pi * BEAKER_W ** 2 / 4 * BEAKER_H)
+
+
+def _onset(l: float, aspect: float = BEAKER_W / BEAKER_H) -> float:
+    """The tilt in degrees at which a straight-walled vessel filled to l of its height starts to pour."""
+    t = 2 * (1 - l) / aspect if l >= 0.5 else 1 / (2 * l * aspect)
+    return math.degrees(math.atan(t))
+
+
+def _kept(deg: float) -> float:
+    """What stays in the hand's beaker tipped by deg, in full beakers."""
+    t, a = math.tan(math.radians(deg)), BEAKER_W / BEAKER_H
+    return (1 - t * a / 2 if t * a <= 1 else 1 / (2 * a * t)) / BEAKER_FULL
+
+
+def test_reagents_pour_starts_where_the_surface_reaches_the_lip():
+    full = _onset(BEAKER_FULL)                                   # 37.3 degrees for a full beaker
+    for tilt, pours in ((full - 1, False), (full + 1, True)):
+        r = run(one("reagents"), 3, POUR % ("t > 0.5 ? %r : 0" % tilt, "false", "t > 0.2 ? 1 : 0", "0"))
+        level = r["frames"][-1]["scene"]["hand"]["level"]
+        assert (level < 1) == pours, (tilt, level)
+        assert (r["frames"][-1]["pic"]["fields"]["sg"]) is True     # the board's stream gate is open either way
+
+
+def test_reagents_a_tipped_beaker_keeps_what_is_below_the_lip():
+    for tilt in (45, 60):                                        # the surface meets the far wall / the base
+        r = run(one("reagents"), 16, POUR % ("t > 0.5 ? %d : 0" % tilt, "false", "t > 0.2 ? 1 : 0", "0"))
+        levels = [f["scene"]["hand"]["level"] for f in r["frames"] if f["scene"]["hand"]]
+        assert min(levels) >= _kept(tilt) - 1e-9 and abs(levels[-1] - _kept(tilt)) < 1e-3, (tilt, levels[-1], _kept(tilt))
+
+
+def test_reagents_lights_show_the_hand_below_and_the_big_beaker_on_top():
+    grid = run(one("reagents"), 1, POUR % ("0", "false", "t > 0.2 ? 1 : 0", "0"))["frames"][-1]["grid"]
+    assert all(grid[i][0] > grid[i][2] for i in range(3, 9))     # A (red) in hand: the bottom two rows
+    assert all(grid[i][2] > grid[i][0] for i in range(3))        # the big beaker's light-blue water on top
+
+
+def test_titration_drops_run_into_a_stream_once_they_touch():
+    # A 0.05 mL drop is d = (6 V / pi)^(1/3) mm across; drops leaving the tip from rest 1/r apart are
+    # g / (2 r^2) apart, so they touch from r = sqrt(g / (2 d)) drops a second. At 3 mL/s tipped right over
+    # the tap gives 3 k^2 mL/s with k = (tilt - 20) / 60: the stream starts at this tilt.
+    d = (6 * 0.05 * 1000 / math.pi) ** (1 / 3)
+    k = math.sqrt(math.sqrt(9810 / (2 * d)) * 0.05 / 3)
+    edge = 20 + 60 * k                                           # 64.3 degrees
+    for tilt, tap in ((edge - 2, "drop by drop"), (edge + 2, "stream")):
+        f = run(one("titration", tilt_ml_per_s=3), 1, TI_SCRIPT % (tilt, 0))["frames"][-1]
+        assert val(f, "Tap") == tap, (tilt, val(f, "Tap"))
+        assert f["pic"]["fields"]["sw"] == (tap == "stream")         # the board draws drops only while apart
+
+
+def test_titration_spot_shows_the_titrant_s_own_ph():
+    c = ctx()
+    color = lambda ph: json.loads(c.eval("JSON.stringify(LabEngine.indicatorColor('universal', %r))" % ph))
+    for analyte, molar, ph in (("acid", 0.1, 13), ("base", 0.01, 2)):   # a strong base 14 + log10 c, an acid -log10 c
+        f = run(one("titration", indicator="universal", analyte=analyte, titrant_molar=molar), 1, TI_SCRIPT % (0, 0))
+        cc = f["frames"][-1]["pic"]["fields"]["cc"]
+        assert cc == color(ph) and cc != color(12.5 if analyte == "acid" else 1.5), (analyte, cc)
+
+
+def test_titration_burette_is_drawn_in_the_titrant_s_colour_and_the_flask_lights_round_the_spot():
+    past = run(one("titration"), 4, TI_SCRIPT % (0, "Math.min(27, Math.floor(t * 10))"))["frames"][-1]
+    pic = past["pic"]["fields"]
+    assert pic["bc"][0] > pic["bc"][1] + 40                      # past the endpoint the flask is pink ...
+    assert pic["tc"] == [85, 96, 106]                            # ... the titrant (NaOH) stays colourless
+    # The patch where drops land is pink in the middle light; the flask all round is not.
+    patchy = run(one("titration"), 2, TI_SCRIPT % ("60", 0))["frames"][-1]["grid"]
+    assert patchy[4][0] > patchy[4][1] + 40
+    assert all(max(patchy[i]) - min(patchy[i]) < 30 for i in (0, 2, 6, 8))
+
+
+# The board's screen drawn by web/boardscreen.js into a 160 x 80 RGB565 canvas, as the page's copy does.
+SCREEN = """
+function screenShot(g, samplesJson, now) {
+  var st = LabBoardScreen.newState(), r = new LabBoardScreen.Raster(), samples = JSON.parse(samplesJson);
+  LabBoardScreen.take(st, 'g', g.slice(1), 0);
+  samples.forEach(function (a) { LabBoardScreen.sense(st, a[0], a[1], a[2]); });
+  LabBoardScreen.frame(st, now, r);
+  return JSON.stringify({buf: Array.from(r.buf), geo: LabBoardScreen.geometry, side: st.side});
+}
+"""
+
+
+def _screen_ctx() -> quickjs.Context:
+    c = quickjs.Context()
+    c.eval((LAB / "web" / "boardscreen.js").read_text())
+    c.eval(SCREEN)
+    return c
+
+
+def _shot(c, g: str, tilt: float = 0, samples=None, now: int = 1000):
+    """The screen for picture token g with the board tipped by tilt along the long axis: pixel(x, y) as 8-bit RGB."""
+    a = math.radians(tilt)
+    samples = samples or [[0, round(1000 * math.sin(a)), round(1000 * math.cos(a))]]
+    r = json.loads(c.eval("screenShot")(g, json.dumps(samples), now))
+
+    def px(x, y):
+        v = r["buf"][y * 160 + x]
+        return ((v >> 11) << 3 | (v >> 13), ((v >> 5) & 63) << 2 | ((v >> 9) & 3), (v & 31) << 3 | ((v & 31) >> 2))
+    return px, r["geo"], r["side"]
+
+
+def _tint(rgb: str):
+    """A liquid's fill on the screen: its colour with the grey taken out, at RGB565 (boardscreen.js lab_tint)."""
+    c = [int(rgb[i:i + 2], 16) for i in (0, 2, 4)]
+    mx, s = max(c), max(c) - min(c)
+    r, g, b = (v * s // mx for v in c)
+    r, g, b = r >> 3, g >> 2, b >> 3
+    return (r << 3 | r >> 2, g << 2 | g >> 4, b << 3 | b >> 2)
+
+
+HAND_PIC = "gV,m=r,ha=0.714,hl=%s,hc=%s,hm=liquid,sg=%d,bc=2962ff,bl=%s,fx=none|uA"
+
+
+def test_board_screen_liquid_fills_each_beaker_up_to_its_level_in_its_colour():
+    c = _screen_ctx()
+    for level in (0.25, 0.5, 0.75):
+        px, geo, _ = _shot(c, HAND_PIC % (level, "ff2d95", 0, level))
+        x = geo["lipX"] - round(geo["handH"] * 0.714) // 2                # down the middle of the hand's beaker
+        surface = geo["lipY"] + geo["handH"] - round(level * geo["handH"])
+        rows = [y for y in range(80) if px(x, y) == _tint("ff2d95")]
+        assert rows and abs(min(rows) - 1 - surface) <= 1 and rows == list(range(min(rows), max(rows) + 1)), (level, rows)
+        assert px(x, min(rows) - 1) != (0, 0, 0) and px(x, min(rows) - 3) == (0, 0, 0)   # the surface's highlight, air above
+        bx = (geo["bx0"] + geo["bx1"]) // 2                                # and the big beaker, filled over 24 px
+        big = [y for y in range(80) if px(bx, y) == _tint("2962ff")]
+        assert abs(len(big) + 1 - round(level * (geo["bbot"] - geo["btop"] - 1))) <= 1, (level, len(big))
+
+
+def test_board_screen_streams_only_while_the_surface_is_over_the_lip():
+    c = _screen_ctx()
+
+    def stream(level, tilt, gate=1):
+        px, geo, _ = _shot(c, HAND_PIC % (level, "ff2d95", gate, 0.3), tilt)
+        # between the lip and the big beaker's wall nothing but a stream is ever drawn
+        return any(px(x, y) != (0, 0, 0) for x in range(geo["lipX"] + 1, geo["bx0"]) for y in range(geo["lipY"] - 4, geo["btop"]))
+    for level in (0.3, 0.5, BEAKER_FULL, 0.9):
+        edge = _onset(level, 0.714)
+        for tilt in range(0, 90, 2):
+            if abs(tilt - edge) >= 1.5:                                    # the board's tilt is in whole degrees
+                assert stream(level, tilt) == (tilt > edge), (level, tilt, edge)
+    assert not stream(0.95, 0)                                             # a flat board never pours, however full
+    assert not stream(0.9, 80, gate=0)                                     # nor while the page's gate is shut (shaking)
+
+
+def test_board_screen_draws_a_colourless_liquid_as_an_outline_not_a_grey_fill():
+    c = _screen_ctx()
+    px, geo, _ = _shot(c, HAND_PIC % (0.6, "e8f4ff", 0, 0.5))           # the presets' clear acid
+    w = round(geo["handH"] * 0.714)
+    x, y = geo["lipX"] - w // 2, geo["lipY"] + geo["handH"] - 4          # inside the liquid
+    clear = (0x55, 0x60, 0x6a)                                           # engine.js CLEAR: "colourless" on an LED
+    assert px(x, y) == _tint("e8f4ff") and sum(px(x, y)) < sum(clear)   # its faint tint only: no grey fill
+    surface = geo["lipY"] + geo["handH"] - round(0.6 * geo["handH"])
+    assert any(sum(px(x, s)) > sum(clear) for s in range(surface - 1, surface + 2))   # the surface's highlight
+    assert sum(px(geo["lipX"] - w, y)) > sum(clear) and sum(px(geo["lipX"], y)) > sum(clear)   # and the glass round it
+
+
+def test_board_screen_tips_to_the_side_gravity_shows_beyond_the_scatter_at_rest():
+    c = _screen_ctx()
+    still = [[0, (-2, 2)[i % 2], 1000] for i in range(48)]               # at rest: +-2 mg of scatter
+    g = HAND_PIC % (0.5, "ff2d95", 1, 0.3)
+    assert _shot(c, g, samples=still)[2] == 1
+    assert _shot(c, g, samples=still + [[0, -5, 1000]])[2] == 1          # within the scatter: the side is held
+    assert _shot(c, g, samples=still + [[0, -60, 1000]])[2] == -1        # beyond it: it tips the other way
+    assert _shot(c, g, samples=still + [[0, -60, 1000], [0, 0, 1000]])[2] == -1   # and stays there when flat
 
 
 def test_lens_with_a_screen_is_sharp_in_exactly_two_places():
@@ -1457,6 +1629,55 @@ def test_page_drives_a_board_in_the_firmware_s_own_words():
     step()
     first = json.loads(json.loads(c.eval("JSON.stringify(SENT)"))[0])["value"].split(";")
     assert "g0" in first and any(t.startswith("d") for t in first[first.index("g0"):])
+
+
+def test_page_keeps_board_events_in_order_while_the_board_is_busy_and_drops_them_when_it_restarts():
+    c, pump, load = _page()
+    # A board that acknowledges only when told to (HOLD = true: the line went out, no ack yet).
+    c.eval("""var HOLD = false, ACK = '{"type":"ack","payload":{"action":"fx","ok":true}}\\n';
+      PORT.writable.getWriter = function () { return {releaseLock: function () {},
+        write: function (s) { SENT.push(s); if (!HOLD) feed(ACK); return Promise.resolve(); }}; };""")
+    load("titration")
+    c.eval("fire('connect', 'click')")
+    pump()
+    clock = [5000]
+
+    def step(knob, ms=None):
+        clock[0] = clock[0] + 33 if ms is None else ms
+        value = [300, 0, 0, 1, 0, 0, 0, knob, 0, 0, 0, 0, 0, clock[0]]
+        c.eval("feed(%s)" % json.dumps(json.dumps({"type": "event", "payload": {"key": "s", "value": value}}) + "\n"))
+        pump()
+        c.eval("frames(1)")
+        pump()
+
+    def lines():
+        out = [[t for t in json.loads(s)["value"].split(";") if t.startswith("e")] for s in json.loads(c.eval("JSON.stringify(SENT)"))]
+        c.eval("SENT = []")
+        return out
+
+    for _ in range(5):
+        step(7)
+    lines()
+    c.eval("HOLD = true")
+    step(8)                                              # a click: its drops go out, and the board is busy
+    step(9)
+    step(10)                                             # two more clicks while it is busy
+    assert [len(x) for x in lines()] == [1]              # nothing more was written
+    c.eval("HOLD = false; feed(ACK)")
+    pump()
+    step(10)
+    sent = lines()
+    assert len(sent[0]) == 2 and all(e.startswith("edrop,n=20,") for e in sent[0])   # both, in order, in one line
+    c.eval("HOLD = true")
+    step(11)
+    step(12)                                             # queued behind a busy board ...
+    lines()
+    step(12, ms=40)                                      # ... which restarts (its clock goes back)
+    c.eval("HOLD = false; feed(ACK)")
+    pump()
+    for _ in range(3):
+        step(12)
+    assert not [e for x in lines() for e in x]           # what was queued for before the restart is dropped
 
 
 # A depth picture as the board sends it (key "z"): a wall at 600 mm, a 3 x 3 block at 200 mm in

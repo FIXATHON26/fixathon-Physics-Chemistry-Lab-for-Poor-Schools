@@ -168,8 +168,9 @@ ESP32-S3's two hardware I2C controllers (source: TOGETHER Science,
 The board is a small beaker in your hand; the page draws the bench and a big beaker.
 Press a button to fill the small beaker with that reagent (its light grid shows the
 liquid, the screen shows its name). Crystals such as potassium permanganate have to
-be dissolved first: shake the board. Then tilt the board past about 30° to pour into
-the big beaker, where the reaction happens. Shake hard with an empty hand to wash the
+be dissolved first: shake the board. Then tip the board until the liquid reaches the lip
+(about 37° for a full 100 mL beaker, further as it empties) to pour into the big beaker,
+where the reaction happens. Shake hard with an empty hand to wash the
 big beaker out. A match, a glowing splint, a thermometer or a limewater test is used at
 once, with a press.
 
@@ -281,6 +282,11 @@ credentials at hand:
   starts a pour and how a real shake reads; how fast the small screen redraws over
   the serial link; how strong the buzz is. The motor needs an off-centre weight on
   its shaft (a blob of hot glue, a bent paperclip): add one.
+- **Which way the small screen's beaker tips.** The page's copy of the screen
+  (`web/boardscreen.js`, `LAB_LONG_AXIS` and `LAB_LONG_SIGN`) takes the motion sensor's
+  y axis, positive, as the screen's long side. The firmware makes no `setMountRotation`
+  call, so this is a guess until a board is tipped to the left and the drawn surface
+  tips to the left too. The board's own drawing of the pictures is not written yet.
 - **The distance sensor's real update rate.** 30 Hz at 4 × 4 is the SDK's documented
   figure, not measured here; TOGETHER Science measured the stock firmware at 2 Hz on a
   10-port board.
