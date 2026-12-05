@@ -298,6 +298,13 @@ credentials at hand:
   starts a pour and how a real shake reads; how fast the small screen redraws over
   the serial link; how strong the buzz is. The motor needs an off-centre weight on
   its shaft (a blob of hot glue, a bent paperclip): add one.
+- **The motor shaking the sensor.** The impact experiment does not buzz, because the motor would shake the
+  accelerometer it is measuring. The ball-on-a-slope experiment does buzz on wall hits, while its tilt (from the same
+  sensor) steers the ball: a buzz strong enough to move the tilt reading would feed back into the ball. Not checked on
+  a board.
+- **The speaker volume.** The page now sends `v` with a sustained tone so a quiet tone (resonance far from its peak) is
+  quieter than a loud one, on the laptop's own ratio and never above the speaker module's 0.4 default (1.0 clips the
+  amplifier). Whether that is audible and not too faint in a classroom has not been heard on a board.
 - **The distance sensor's real update rate.** 30 Hz at 4 × 4 is the SDK's documented
   figure, not measured here (tools/board_rate.py is the way to measure it); TOGETHER Science measured the stock firmware at 2 Hz on a
   10-port board.

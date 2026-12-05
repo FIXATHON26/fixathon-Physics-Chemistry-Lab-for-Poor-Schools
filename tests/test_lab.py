@@ -48,7 +48,7 @@ function run(planJson, secs, scriptSrc) {
     out.clicks += O.clicks; out.beeps += O.beeps.length; if (O.tone) out.tones++;
     if (O.msg && out.msgs.indexOf(O.msg) < 0) out.msgs.push(O.msg);
     out.frames.push({t: t, vib: O.vib, px: O.px[4].slice(), sum: O.px.reduce(function (a, p) { return a + p[0] + p[1] + p[2]; }, 0),
-                     reads: O.reads, tone: O.tone, scene: O.scene && O.scene.kind === 'pour' ? O.scene : null, lcd: O.lcd, grid: O.px, plots: O.plots, msg: O.msg});
+                     reads: O.reads, tone: O.tone, scene: O.scene && O.scene.kind === 'pour' ? O.scene : null, lcd: O.lcd, grid: O.px, plots: O.plots, msg: O.msg, ring: O.ring, btn: O.btn});
   }
   return JSON.stringify(out);
 }
@@ -79,6 +79,11 @@ def run(plan: dict, secs: float = 12, script: str = BUSY) -> dict:
 
 def one(effect: str, gate: str = "always", **params) -> dict:
     return {"effects": [{"effect": effect, "gate": gate, "params": params}], "reagents": REAGENTS, "reactions": REACTIONS}
+
+
+def bare(effect: str, gate: str = "always", **params) -> dict:
+    """One effect and no reagents (a reagent with a flame colour lights its button on its own)."""
+    return {"effects": [{"effect": effect, "gate": gate, "params": params}], "reagents": [], "reactions": []}
 
 
 def at(frames: list, t: float) -> dict:
@@ -1132,10 +1137,10 @@ def test_specific_heat_oil_warms_twice_as_fast_as_water():
     # The same substance twice still gives two readouts and two chart lines.
     x = run(one("specific_heat", substance_b="water"), 3, STILL % (300, 0, 0))["frames"][-1]
     assert val(x, "Water A") == val(x, "Water B") > 20 and set(x["plots"]) == {"Water A °C", "Water B °C"}
-    # Left column = A, right column = B: the oil is further from blue.
+    # Left column = A, right column = B, each a bar on the one shared scale: the oil's is taller, the middle column is dark.
     x = f[-1]
-    assert x["grid"][0] == x["grid"][3] == x["grid"][6] and x["grid"][2] == x["grid"][5] == x["grid"][8]
-    assert x["grid"][2][1] > x["grid"][0][1] and sum(x["grid"][1]) == 0
+    left, right = [x["grid"][i] for i in (0, 3, 6)], [x["grid"][i] for i in (2, 5, 8)]
+    assert sum(map(sum, right)) > sum(map(sum, left)) > 0 and sum(x["grid"][1]) == 0
 
 
 def test_specific_heat_boiling_gate_and_reset():
@@ -1362,7 +1367,7 @@ def test_page_script_starts_and_runs_every_preset():
 
 def test_page_drives_a_board_in_the_firmware_s_own_words():
     """What the page writes to the serial port must be what firmware/project.yaml parses."""
-    token = re.compile(r"^(p[0-9a-f]{54}|t\d+,\d+|m-?\d+|r[0-9a-f]{6}|b[12][0-9a-f]{6}|z[01]|d[0-9a-f]{6}\d\d\|[ -:<-{}~]*\|[ -:<-{}~]*\|[ -:<-{}~]*)$")
+    token = re.compile(r"^(p[0-9a-f]{54}|t\d+,\d+|m-?\d+|r[0-9a-f]{6}|b[12][0-9a-f]{6}|z[01]|d[0-9a-f]{6}\d\d\|[ -:<-{}~]*\|[ -:<-{}~]*\|[ -:<-{}~]*|v[01]\.\d\d)$")
     c, pump, load = _page()
     c.eval("fire('connect', 'click')")
     pump()
@@ -2098,6 +2103,259 @@ def test_a_board_without_a_clock_is_told_to_flash_again():
     c.eval("frames(1)")
     pump()
     assert "firmware" in c.eval("els.notice.textContent") and c.eval("els.oDist.textContent") != "222 mm"
+
+# ---- LEDs: scales are published ranges or definitions, not the session's own largest value (physics.md 14).
+def lit(frame: dict) -> int:
+    """How many of the nine LEDs are on at full strength (the bar's whole segments)."""
+    return sum(1 for px in frame["grid"] if max(px) >= 254)
+
+
+def level(frame: dict, i: int) -> int:
+    return max(frame["grid"][i])
+
+
+def test_motion_bar_runs_over_the_sensor_s_whole_range_and_colours_by_direction():
+    # 4 m is the sensor's published range (engine DIST_MAX_MM); the old bar ended at 1.5 m and was empty beyond.
+    f = run(one("motion_graph"), 1, STILL % (3000, 0, 0))["frames"][-1]
+    assert lit(f) == 2 and level(f, 8) > 0 and level(f, 3) == 0               # 1 - 3000/4000 = 0.25 of 9 LEDs
+    f = run(one("motion_graph"), 1, STILL % (1000, 0, 0))["frames"][-1]
+    assert lit(f) == 6                                                         # 0.75 of 9, not 0.33
+    # Colour by direction: nearer is blue (as in the Doppler picture), farther is red, still is neither.
+    coming = run(one("motion_graph"), 3, "function (t) { return {az: 1, dist: 3000 - 500 * t, presses: [0, 0, 0]}; }")["frames"][-1]
+    going = run(one("motion_graph"), 3, "function (t) { return {az: 1, dist: 1000 + 500 * t, presses: [0, 0, 0]}; }")["frames"][-1]
+    still = run(one("motion_graph"), 1, STILL % (2000, 0, 0))["frames"][-1]
+    b, a, s = coming["grid"][6], going["grid"][6], still["grid"][6]
+    assert b[2] > b[0] and a[0] > a[2] and a != b and s != a and s != b
+
+
+def test_doppler_grid_colour_uses_the_engine_s_own_speed_limit():
+    # The engine clamps the speed at 150 m/s; the colour now reaches full at that limit, not at 60.
+    # 0.5 m/s toward the wall, exaggerated 150 times = 75 m/s: halfway.
+    r = run(one("doppler", base_hz=440, exaggeration=150), 3, "function (t) { return {az: 1, dist: 3000 - 500 * t, presses: [0, 0, 0]}; }")
+    px = r["frames"][-1]["grid"][0]
+    want = [(120 + (40 - 120) * 0.5) * 0.8, (120 + (80 - 120) * 0.5) * 0.8, (120 + (255 - 120) * 0.5) * 0.8]
+    assert all(abs(x - w) < 4 for x, w in zip(px, want)), (px, want)
+
+
+def test_circular_centre_cell_is_a_over_the_gyro_s_own_limit_and_red_when_clipped():
+    # a_lim = (250 deg/s in rad/s)^2 * r: the largest centripetal acceleration the gyroscope can show at this radius.
+    spin = "function (t) { return {az: 1, gz: %s, presses: [0, 0, 0]}; }"
+    w = 100 * math.pi / 180
+    f = run(one("centripetal", radius_cm=50), 1, spin % 100)["frames"][-1]
+    a_lim = (250 * math.pi / 180) ** 2 * 0.5
+    assert abs(f["grid"][4][0] - 255 * w * w * 0.5 / a_lim) < 1.5 and f["grid"][4][0] == f["grid"][4][1]   # white, not /20
+    f = run(one("centripetal", radius_cm=50), 1, spin % 300)["frames"][-1]                                # past the rail
+    assert f["grid"][4][0] == 255 and f["grid"][4][1] == 0 and f["grid"][4][2] == 0
+
+
+def test_slope_angle_bar_is_the_angle_over_90_and_after_a_record_over_the_recorded_angle():
+    tilted = TILTED % (math.sin(math.radians(45)), math.cos(math.radians(45)))
+    f = run(one("inclinometer"), 1, tilted)["frames"][-1]
+    assert lit(f) == 4 and level(f, 3) > 0 and level(f, 0) == 0               # 45 / 90 of 9 LEDs; the old /60 gave 6
+    # Record at 30 degrees (button 1 pressed once), then tilt back to 15: half the recorded angle.
+    two = ("function (t) { var a = (t < 1 ? 30 : 15) * Math.PI / 180;"
+           " return {ax: Math.sin(a), az: Math.cos(a), presses: [t > 0.5 ? 1 : 0, 0, 0]}; }")
+    r = run(one("inclinometer", record_button=1), 3, two)["frames"]
+    assert lit(at(r, 0.4)) == 3 and lit(r[-1]) == 4                            # 30/90 then 15/30 of 9 LEDs
+    assert r[-1]["btn"][0] is not None                                         # the record button is lit
+
+
+def test_seismograph_bar_is_logarithmic_between_the_sensor_s_step_and_its_rail():
+    # 0.001 g is the telemetry step and 2 g the rail (engine IMU): a 0.04 g shake sits at ln(40)/ln(2000).
+    f = run(one("seismograph", threshold_g=0.05), 1, "function (t) { return {az: 1.04, presses: [0, 0, 0]}; }")["frames"][-1]
+    k = math.log(0.04 / 0.001) / math.log(2 / 0.001)
+    assert lit(f) == int(k * 9) == 4                                           # the old 3 x threshold scale gave 2
+    assert val(f, "Bar scale (log)") == "0.001 g to 2 g"
+
+
+def test_states_leds_are_a_thermometer_with_the_melting_and_boiling_points_on_it():
+    # The knob runs 0..20 clicks (RANGES.knob): the bar spans start_c .. start_c + 20 steps, -20 .. 180 here.
+    def at_knob(k):
+        return run(one("state_of_matter", start_c=-20, step_c=10, melt_c=0, boil_c=100), 1, STILL % (300, k, 0))["frames"][-1]
+    cold, warm, hot = at_knob(0), at_knob(12), at_knob(20)
+    assert sum(1 for px in cold["grid"] if max(px) > 0) == 1                   # only the bulb
+    assert sum(1 for px in warm["grid"] if max(px) > 0) == 6                   # 100 C is 0.6 of the scale: 5.4 LEDs
+    assert sum(1 for px in hot["grid"] if max(px) > 0) == 9
+    assert warm["grid"][0] == [0, 0, 0] and warm["grid"][3] != [0, 0, 0]
+
+
+def test_specific_heat_columns_are_bars_on_one_shared_scale_and_the_heater_button_lights():
+    # Water stops at 100 C and oil is allowed 300: the shared scale is start .. 300, so the water column stops short.
+    kw = dict(mass_g=10, power_w=2000, start_c=20)
+    script = "function (t) { return {az: 1, presses: [t < 0.2 ? 0 : 1, 0, 0]}; }"            # button 1 toggles the heaters on
+    f = run(bare("specific_heat", "toggle:1", **kw), 8, script)["frames"][-1]
+    water, oil = [f["grid"][i] for i in (6, 3, 0)], [f["grid"][i + 2] for i in (6, 3, 0)]
+    assert max(water[0]) > 0 and max(water[1]) == 0 and max(water[2]) == 0     # (100-20)/280 of 3 cells: the bottom one
+    assert all(max(px) > 0 for px in oil)                                     # oil has reached its top: the whole column
+    assert f["btn"][0] is not None                                            # button 1 shows the heaters are on
+    off = run(bare("specific_heat", "toggle:1", **kw), 1, STILL % (300, 0, 0))["frames"][-1]
+    assert off["btn"][0] is None
+
+
+def test_pendulum_position_follows_the_swing_over_root_two_times_its_rms():
+    # A sinusoid peaks at sqrt(2) times its rms (published); the bob sits at 1 + s / (sqrt(2) amp) of the 3 columns.
+    # At s = A/2 that is column 1.5: columns 1 and 2 share it. The old three-way split lit only column 2.
+    swing = "function (t) { return {az: 1, gx: 100 * Math.sin(2 * Math.PI * 2.5 * t), presses: [0, 0, 0]}; }"
+    f = run(one("pendulum", length_cm=50), 30, swing)["frames"]
+    x = f[13 + 12 * 60]                                                       # frame 1 + 12 m: s = A/2, rising
+    assert abs(x["t"] * 30 % 12 - 1) < 1e-6
+    mid, right = [x["grid"][i * 3 + 1][0] for i in range(3)], [x["grid"][i * 3 + 2][0] for i in range(3)]
+    assert min(mid) > 40 and abs(mid[0] - right[0]) < 0.2 * right[0]
+
+
+def test_geiger_flashes_one_pixel_per_count_not_the_whole_grid():
+    r = run(one("geiger", strength=3, background=0), 10, STILL % (100, 0, 0))
+    counts = [sum(1 for px in x["grid"] if max(px) > 0) for x in r["frames"]]
+    assert max(counts) >= 1 and max(counts) < 9
+
+
+def test_resonance_grid_is_a_bar_of_the_amplitude():
+    kw = dict(natural_hz=440, start_hz=300, hz_per_click=10, q=8)
+    far = run(one("resonance", **kw), 1, STILL % (300, 0, 0))["frames"][-1]       # 300 Hz, well off 440
+    on = run(one("resonance", **kw), 1, STILL % (300, 14, 0))["frames"][-1]       # 440 Hz: amplitude 1
+    assert lit(on) == 9 and far["grid"][0] == [0, 0, 0]                          # the old fill never went fully dark
+
+
+def test_pitch_ring_carries_the_note_and_the_grid_is_left_to_the_loudness_bar():
+    f = run(one("tone_generator", base_hz=220, step="semitone"), 1, STILL % (300, 3, 0))["frames"][-1]
+    assert f["ring"] is not None and max(f["ring"]) - min(f["ring"]) > 100          # a colour on the ring
+    assert all(px == [0, 0, 0] for px in f["grid"])                                # the note's hue is no longer on the grid
+    both = {"effects": [{"effect": "tone_generator", "gate": "always", "params": {}},
+                        {"effect": "sound_meter", "gate": "always", "params": {"threshold": 70}}], "reagents": [], "reactions": []}
+    g = run(both, 1, "function (t) { return {az: 1, mic: 0.5, knob: 3, presses: [0, 0, 0]}; }")["frames"][-1]
+    assert g["grid"][:3] == [[0, 0, 0]] * 3 and all(max(px) > 0 for px in g["grid"][6:])      # only the microphone's bar: no hue fill over the top
+
+
+def test_lever_ring_is_green_when_balanced_and_amber_otherwise():
+    # Equal arms (20 cm each: the knob adds 10 cm, so click it back): one weight each side balances.
+    base = dict(left_arm_cm=20, right_arm_cm=20, cm_per_click=5, weight_n=0.5)
+    both = "function (t) { return {az: 1, presses: [t > 0.5 ? 1 : 0, t > 1 ? 1 : 0, 0]}; }"
+    one_side = "function (t) { return {az: 1, presses: [t > 0.5 ? 1 : 0, 0, 0]}; }"
+    g = run(one("lever", **base), 2, both)["frames"][-1]["ring"]
+    a = run(one("lever", **base), 2, one_side)["frames"][-1]["ring"]
+    assert g[1] > g[0] and g[1] > g[2]                                           # green
+    assert a[0] > a[2] and a[1] > a[2] and a[0] > a[1] * 0.9                     # amber
+
+
+def test_lens_ring_is_green_only_while_the_image_is_sharp():
+    sharp = run(one("lens", screen_cm=45), 1, STILL % (150, 0, 0))["frames"][-1]["ring"]      # u = 15: sharp
+    blur = run(one("lens", screen_cm=45), 1, STILL % (200, 0, 0))["frames"][-1]["ring"]       # u = 20: blurred
+    assert sharp is not None and sharp[1] > sharp[0] and sharp[1] > sharp[2]
+    assert blur is not None and max(blur) == 0
+
+
+def test_electromagnet_button_2_is_lit_only_while_there_are_turns_to_take_off():
+    r = run(bare("electromagnet", start_turns=10), 3, "function (t) { return {az: 1, presses: [0, t > 1 ? 1 : 0, 0]}; }")["frames"]
+    assert r[0]["btn"][1] is not None and max(r[0]["btn"][1]) > 0              # 10 turns: lit
+    assert r[-1]["btn"][1] is None or max(r[-1]["btn"][1]) == 0                # 0 turns: dark
+
+
+def test_free_fall_bar_shows_the_height_on_the_sensor_s_4_m():
+    # Falls for 0.45 s: h = g t^2 / 2 = 0.99 m = 0.25 of 4 m: two and a bit LEDs of the bar over the dim ready colour.
+    drop = "function (t) { return {az: t < 0.5 ? 0 : 1, presses: [0, 0, 0]}; }"
+    f = run(one("free_fall"), 2, drop)["frames"][-1]
+    assert level(f, 6) > 3 * level(f, 0) and level(f, 0) > 0
+    assert val(f, "Bar full scale") == 4
+
+
+def test_projectile_ring_is_the_speed_over_the_knob_s_whole_range():
+    kw = dict(angle_source="tilt", start_speed=5, speed_per_click=1, fire_button=1, g=9.8)
+    lo = run(bare("projectile", **kw), 1, STILL % (300, 0, 0))["frames"][-1]["ring"]
+    hi = run(bare("projectile", **kw), 1, STILL % (300, 10, 0))["frames"][-1]["ring"]
+    assert lo is not None and abs(lo[0] - 255 * 5 / 25) < 1.5 and abs(hi[0] - 255 * 15 / 25) < 1.5   # v / (5 + 20 clicks)
+
+
+def test_newton2_ring_is_the_force_over_the_knob_s_whole_range():
+    kw = dict(start_force_n=1, force_per_click=0.5)
+    lo = run(bare("newton2", **kw), 1, STILL % (300, 0, 0))["frames"][-1]["ring"]
+    hi = run(bare("newton2", **kw), 1, STILL % (300, 10, 0))["frames"][-1]["ring"]
+    assert lo is not None and abs(lo[1] - 255 * 1 / 11) < 1.5 and abs(hi[1] - 255 * 6 / 11) < 1.5   # F / (1 + 20 clicks x 0.5), green ring
+
+
+def test_collision_holds_the_last_peak_as_a_bar_and_does_not_buzz():
+    hit = "function (t) { return {az: (t > 0.5 && t < 0.6) ? 1.8 : 1, presses: [0, 0, 0]}; }"
+    r = run(one("impact", mass_kg=0.2), 5, hit)
+    assert r["maxVib"] == 0                                                    # the motor shakes the sensor it is measuring
+    f = r["frames"][-1]
+    assert lit(f) == 3 and level(f, 3) > 0                                    # 0.8 g of 2 g = 3.6 LEDs, still there 4 s later
+
+
+def test_slope_wall_hit_buzz_follows_the_speed_over_the_model_s_top_speed():
+    # The ball's speed approaches 14 / (3 friction) (the model's own limit): a harder hit buzzes harder.
+    def vib(deg):
+        s = "function (t) { var a = %d * Math.PI / 180; return {ay: Math.sin(a), az: Math.cos(a), presses: [0, 0, 0]}; }" % deg
+        return run(one("tilt_ball", friction=0.3), 4, s)["maxVib"]
+    assert 0 < vib(20) < vib(60) < 1
+
+
+def test_spring_mass_button_blinks_once_a_cycle():
+    bounce = "function (t) { return {az: 1 + 0.4 * Math.sin(2 * Math.PI * t / 0.6), presses: [0, 0, 0]}; }"
+    r = run(bare("oscillation", mass_kg=0.15), 10, bounce)["frames"]
+    on = [f for f in r if f["btn"][0] is not None]
+    assert 0 < len(on) < len(r) / 2
+
+
+def test_buoyancy_ring_is_green_while_the_block_floats():
+    lower = "function (t) { return {az: 1, dist: 350 - 20 * t, presses: [0, 0, 0]}; }"
+    f = run(one("buoyancy", block_weight_n=1), 10, lower)["frames"]
+    g = at(f, 8)["ring"]
+    assert g is not None and g[1] > g[0] and g[1] > g[2]
+    assert at(f, 1)["ring"] is None or max(at(f, 1)["ring"]) < max(g)
+
+
+def test_reaction_button_light_is_red_while_waiting_and_green_at_go():
+    r = run(bare("reaction_time"), 8, "function (t) { return {az: 1, presses: [t > 0.5 ? 1 : 0, 0, 0]}; }")["frames"]
+    cols = [f["btn"][0] for f in r]
+    assert any(c[0] > c[1] for c in cols) and any(c[1] > c[0] for c in cols)
+
+
+def test_text_for_the_board_keeps_plus_minus_apart_from_the_number():
+    c, pump, load = _page()
+    c.eval("fire('connect', 'click')")
+    pump()
+    load("spring_mass")
+    toks = []
+    for i in range(400):
+        t = 5000 + 33 * (i + 1)
+        az = 1 + 0.4 * math.sin(2 * math.pi * (i * 0.033) / 0.6)
+        line = {"type": "event", "payload": {"event_type": "sensor", "key": "s", "value": [300, 0, 0, az, 0, 0, 0, 7, 0, 0, 0, 0, 0, t]}}
+        c.eval("feed(%s)" % json.dumps(json.dumps(line) + "\n"))
+        pump()
+        c.eval("frames(1)")
+        pump()
+    for line in json.loads(c.eval("JSON.stringify(SENT)")):
+        toks += json.loads(line)["value"].split(";")
+    big = [t for t in toks if t.startswith("d") and "Period" in t]
+    assert big and any(" +- " in t for t in big), big[-1:]
+
+
+def test_the_page_sends_the_speaker_volume_with_a_tone_and_restores_it_for_beeps():
+    c, pump, load = _page()
+    c.eval("fire('connect', 'click')")
+    pump()
+    load("resonance")
+    n = [0]
+
+    def step(knob):
+        n[0] += 1
+        line = {"type": "event", "payload": {"event_type": "sensor", "key": "s", "value": [300, 0, 0, 1, 0, 0, 0, knob, 0, 0, 0, 0, 0, 5000 + 33 * n[0]]}}
+        c.eval("feed(%s)" % json.dumps(json.dumps(line) + "\n"))
+        pump()
+        c.eval("frames(1)")
+        pump()
+
+    def volumes():
+        out = []
+        for line in json.loads(c.eval("JSON.stringify(SENT)")):
+            out += [float(t[1:]) for t in json.loads(line)["value"].split(";") if t.startswith("v")]
+        return out
+    for _ in range(30):
+        step(0)                                           # far from resonance: a quiet tone
+    quiet = volumes()
+    for _ in range(30):
+        step(14)                                          # on resonance: the loudest the effect asks for
+    loud = volumes()
+    assert quiet and loud[-1] > quiet[0] and max(loud) <= 0.4          # never above the speaker's safe default
 
 
 # ---- tools/board_rate.py: measuring the board's real rate from a recording
