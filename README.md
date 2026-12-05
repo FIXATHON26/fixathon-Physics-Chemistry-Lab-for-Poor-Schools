@@ -15,6 +15,8 @@ child's hands do. The children take part in every step of the lesson:
 - swing the board on a string and measure g; drop it on a pillow and time the fall;
 - tilt a book until an eraser slides, press a button, and read the friction coefficient;
 - hold a board each and walk together: two "magnets" that push harder the nearer they get;
+- hold a hand, a fist or a book in front of the board and see the 8 × 8 depth picture its
+  distance sensor takes ("Seeing with 64 pixels"); guess a hidden shape from it;
 - press a button to pick up potassium permanganate, shake the board to dissolve it,
   tilt it to pour into the big beaker; tip the board as a burette, drop by drop;
   blow the flame out.
@@ -23,7 +25,7 @@ The board answers in the hand: it lights up, buzzes, beeps, and its small screen
 shows what you are holding and the reading. One board and one laptop serve a group;
 the children take turns, and the rest of the class watches the drawing.
 
-42 experiments are built in (36 physics, 6 chemistry). Each one opens with what to do,
+43 experiments are built in (37 physics, 6 chemistry). Each one opens with what to do,
 what to look for, the science behind it and questions to think about.
 
 ### Start here: three experiments a blackboard cannot show
@@ -74,6 +76,7 @@ Everything else works offline from the built-in list.
 | swings, drops, spins, bounces, slides, taps | Motion sensor (acceleration, rotation) | Pendulum, free fall, circular motion, mass on a spring, collisions, seismograph |
 | tilts | Motion sensor (tilt) | Titration (the burette tap), friction on a slope, ball on a slope, refraction, projectile launcher |
 | brings two boards together | Distance sensors pointed at each other | Two magnets |
+| holds hands, books and shapes in front of the board | Distance sensor, all 8 × 8 zones | Seeing with 64 pixels |
 | shakes, tilts to pour | Motion sensor | Dissolving crystals and pouring reagents in every chemistry experiment |
 | claps, sings, blows | The laptop's microphone | Pitch and loudness, blowing out the flame |
 | turns | Knob | States of matter, resonance, beats, waves, electromagnet, lever, Newton's second law |
@@ -92,7 +95,7 @@ experiment that moves with the student's hands, big readouts and a live chart.
  sensors in, lights / motor / speaker out      readouts, live chart, steps, on-screen simulator
 ```
 
-- **Effects** are the building blocks: 54 of them in [catalog.py](catalog.py), such as
+- **Effects** are the building blocks: 55 of them in [catalog.py](catalog.py), such as
   `pendulum`, `free_fall`, `motion_graph`, `force_field`, `lever`, `buoyancy`, `lens`,
   `flame`, `reagents` (a button pours a reagent), `titration`. An experiment is a few
   effects with their settings plus the steps for the student. Claude can only pick
@@ -138,12 +141,18 @@ All 12 ports of the Big Kit's 14-port board ([firmware/project.yaml](firmware/pr
 |---|---|---|
 | 1, 2 | Knob | The adjustable quantity (burette, burner, resistor); pressing it is "button 3" |
 | 3, 4 | Small screen (160 × 80) | What you are holding and the main reading |
-| 5 | Distance sensor | Distance to a wall, a hand or another board, 2 cm to 4 m, 30 times a second (4 × 4 zones; a covered sensor gives no reading) |
+| 5 | Distance sensor | Distance to a wall, a hand or another board, 2 cm to 4 m, 30 times a second (4 × 4 zones; a covered sensor gives no reading); for Seeing with 64 pixels, the whole 8 × 8 depth picture 15 times a second |
 | 6 | Motion sensor | Tilt, pour, shake, free fall, swing, spin |
 | 7 | Light grid | 3 × 3 colour pixels: flame, the liquid in your beaker, bar, particles |
 | 9 | DC motor | With an off-centre weight on its shaft it buzzes: the "force" you can feel |
 | 10, 11 | Button × 2 | Pick up a reagent, switches |
 | 13, 14 | Speaker | Tones |
+
+The depth picture is asked for, not always sent: while an experiment needs it the page sends
+the token `z1` and the board switches its sensor to 8 × 8 zones and adds a second telemetry line,
+key `z`, with the 64 distances in mm (0 = no reading); `z0` (also sent when the board connects)
+goes back to 4 × 4 at 30 Hz. The page's `fx` tokens are listed in
+[firmware/project.yaml](firmware/project.yaml).
 
 Left in the box: the microphone and the temperature sensor (no ports left), the third
 button, three motors, two light grids. Loudness and blowing out the flame use the
@@ -257,6 +266,12 @@ credentials at hand:
   recording made over an HTTP recorder (TOGETHER Science), not yet over Web Serial; the
   page's way of detecting it, the board clock against arrival times, is tested on
   made-up lines only.
+- **The depth picture on a real board.** It compiles and the page is tested with made-up lines in the firmware's format,
+  but no 8 × 8 picture has come from a board yet: whether zone 0 is the top-left as seen
+  from behind the board or the picture is mirrored, and whether every `z` line arrives whole.
+  The board sends a picture only when it differs from the last one sent, because the sensor's
+  driver gives no frame number; that a real sensor's noise changes every new frame is assumed,
+  not measured.
 - **In a real browser.** Layout, Web Serial, and the teachers' speech input.
 - **A live Claude request.** The request code follows the SDK's documented shapes and
   its fallback path is tested, but no plan has come back from the API yet.
@@ -267,7 +282,7 @@ credentials at hand:
 |---|---|
 | [server.py](server.py) | The page, the catalogue, the Make panel's designs, and the Claude planner |
 | [catalog.py](catalog.py) | Every effect and its parameters: the one source of truth |
-| [presets.py](presets.py) | The 42 built-in experiments |
+| [presets.py](presets.py) | The 43 built-in experiments |
 | [web/engine.js](web/engine.js) | The effects: inputs in, one output frame out |
 | [web/scenes.js](web/scenes.js), `web/scenes-*.js` | The drawing of each experiment on the page |
 | [tools/preview.py](tools/preview.py) | Renders any experiment's drawing to a PNG, without a browser |

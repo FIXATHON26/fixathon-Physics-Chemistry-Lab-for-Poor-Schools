@@ -1274,7 +1274,7 @@ def test_page_script_starts_and_runs_every_preset():
 
 def test_page_drives_a_board_in_the_firmware_s_own_words():
     """What the page writes to the serial port must be what firmware/project.yaml parses."""
-    token = re.compile(r"^(p[0-9a-f]{54}|t\d+,\d+|m-?\d+|r[0-9a-f]{6}|b[12][0-9a-f]{6}|d[0-9a-f]{6}\d\d\|[ -:<-{}~]*\|[ -:<-{}~]*\|[ -:<-{}~]*)$")
+    token = re.compile(r"^(p[0-9a-f]{54}|t\d+,\d+|m-?\d+|r[0-9a-f]{6}|b[12][0-9a-f]{6}|z[01]|d[0-9a-f]{6}\d\d\|[ -:<-{}~]*\|[ -:<-{}~]*\|[ -:<-{}~]*)$")
     c, pump, load = _page()
     c.eval("fire('connect', 'click')")
     pump()
@@ -1322,6 +1322,142 @@ def test_page_drives_a_board_in_the_firmware_s_own_words():
     assert all(r > g > b for r, g, b in rgb)          # sodium: yellow-orange in every pixel
     assert "Into the flame" in c.eval("els.banner.textContent")
     assert c.eval("els.notice.textContent") == ""
+
+    # The depth picture: z1 while an experiment needs it, z0 after; the firmware parses both.
+    fw = (LAB / "firmware" / "project.yaml").read_text()
+    assert "c == 'z'" in fw and "GRID_8X8" in fw and "GRID_4X4" in fw and '\\"key\\":\\"z\\"' in fw
+    c.eval("SENT = []")
+    load("depth")
+    step()
+    step()
+    load("motion")
+    step()
+    step()
+    assert [t for t in sent() if t.startswith("z")] == ["z1", "z0"]       # once per change
+
+
+# A depth picture as the board sends it (key "z"): a wall at 600 mm, a 3 x 3 block at 200 mm in
+# rows and columns 3-5, and two zones with no reading (0 from the board, 32767 from the driver).
+def _depth_frame() -> list:
+    z = [600] * 64
+    for r in range(3, 6):
+        for col in range(3, 6):
+            z[r * 8 + col] = 200
+    z[0], z[63] = 0, 32767
+    return z
+
+
+def _shown_reads(c) -> dict:
+    """The readouts as the page shows them: label -> the number's text."""
+    rows = c.eval("JSON.stringify(els.reads.children.map(function (d) { return [d.children[0].textContent, d.children[2].textContent]; }))")
+    return dict(json.loads(rows))
+
+
+def test_depth_image_readouts_on_a_wall_with_a_block_in_front():
+    script = "function (t) { return {dist: 200, az: 1, presses: [0, 0, 0], zones: ZONES}; }".replace("ZONES", json.dumps(_depth_frame()))
+    f = run(one("depth_image"), 1, script)["frames"][-1]
+    kinds = {r["label"]: r["kind"] for r in f["reads"]}
+    assert val(f, "Nearest zone") == 200 and kinds.get("Nearest zone") == "measured", f["reads"]
+    assert val(f, "Zones with no reading") == 2 and kinds["Zones with no reading"] == "measured"
+    assert val(f, "Zones nearer than the wall") == 9 and kinds["Zones nearer than the wall"] == "calculated"
+    # The light grid is the picture shrunk to 3 x 3: the block is in the middle pixel, the brightest.
+    lum = [sum(px) for px in f["grid"]]
+    assert all(lum[4] > v for i, v in enumerate(lum) if i != 4), lum
+    assert f["lcd"]["big"] == "200mm"
+
+
+def test_depth_image_a_bare_wall_has_nothing_in_front_of_it():
+    """A flat wall with noise, and a wall seen at a slant (distances rising steadily across the
+    picture), have no gap wider than their own spread: nothing stands in front of them."""
+    noisy = [600 + (i * 37) % 23 - 11 for i in range(64)]
+    slant = [500 + 4 * i for i in range(64)]
+    for zones in (noisy, slant):
+        script = "function (t) { return {az: 1, presses: [0, 0, 0], zones: ZONES}; }".replace("ZONES", json.dumps(zones))
+        f = run(one("depth_image"), 0.5, script)["frames"][-1]
+        assert val(f, "Zones nearer than the wall") == 0, zones
+        assert val(f, "Nearest zone") == min(zones) and val(f, "Zones with no reading") == 0
+    # No picture at all (no board, or old firmware): it says so instead of showing numbers.
+    f = run(one("depth_image"), 0.5, STILL % (300, 0, 0))["frames"][-1]
+    assert val(f, "Nearest zone") == "no depth picture yet"
+
+
+def test_page_reads_the_depth_picture_from_the_board():
+    c, pump, load = _page()
+    c.eval("fire('connect', 'click')")
+    pump()
+    load("depth")
+    z_line = {"type": "event", "payload": {"event_type": "sensor", "key": "z", "value": _depth_frame()}}
+    for k in range(5):
+        s_line = {"type": "event", "payload": {"event_type": "sensor", "key": "s", "value": [200, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 5000 + 33 * k]}}
+        c.eval("feed(%s); feed(%s)" % (json.dumps(json.dumps(s_line) + "\n"), json.dumps(json.dumps(z_line) + "\n")))
+        pump()
+        c.eval("frames(1)")
+        pump()
+    shown = _shown_reads(c)
+    assert shown == {"Nearest zone": "200", "Zones with no reading": "2", "Zones nearer than the wall": "9"}, shown
+
+
+def test_a_board_that_restarts_is_asked_for_the_depth_picture_again():
+    """A restarted board is back in 4 x 4 with its lights off: the page sends z1 and the rest
+    again, and does not keep showing the picture from before the restart."""
+    c, pump, load = _page()
+    c.eval("fire('connect', 'click')")
+    pump()
+    load("depth")
+    z_line = json.dumps({"type": "event", "payload": {"event_type": "sensor", "key": "z", "value": _depth_frame()}}) + "\n"
+
+    def s_line(ms):
+        return json.dumps({"type": "event", "payload": {"event_type": "sensor", "key": "s",
+                                                         "value": [200, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, ms]}}) + "\n"
+
+    def z_sent():
+        return sum(1 for line in json.loads(c.eval("JSON.stringify(SENT)")) for tok in json.loads(line)["value"].split(";") if tok == "z1")
+
+    for k in range(5):
+        c.eval("feed(%s); feed(%s)" % (json.dumps(s_line(5000 + 33 * k)), json.dumps(z_line)))
+        pump()
+        c.eval("frames(1)")
+        pump()
+    assert _shown_reads(c)["Nearest zone"] == "200" and z_sent() == 1
+    for k in range(5):                                   # the board restarted: its clock starts again, no z lines
+        c.eval("feed(%s)" % json.dumps(s_line(50 + 33 * k)))
+        pump()
+        c.eval("frames(1)")
+        pump()
+    assert z_sent() == 2
+    assert _shown_reads(c).get("Nearest zone") != "200", _shown_reads(c)
+
+
+def test_page_simulates_a_depth_picture_that_follows_the_sliders():
+    c, pump, load = _page()
+    load("depth")
+    c.eval("els.sDist.value = '600'; els.sRoll.value = '0'; els.sPitch.value = '0'; frames(3)")
+    middle = _shown_reads(c)
+    assert middle["Nearest zone"] == "300" and int(middle["Zones nearer than the wall"]) > 0, middle
+    c.eval("els.sRoll.value = '90'; frames(3)")
+    side = _shown_reads(c)
+    assert side["Nearest zone"] == "300" and side["Zones nearer than the wall"] != middle["Zones nearer than the wall"], side
+    c.eval("els.sDist.value = '900'; frames(3)")
+    assert _shown_reads(c)["Nearest zone"] == "450"
+
+
+def test_depth_image_draws_every_state_cleanly():
+    """The drawer with a picture, a bare wall, no reading anywhere, one reading, no picture at
+    all, and a simulated picture: no error, no NaN, the mm in the zones, the marks explained."""
+    c = _scenes()
+    states = [_depth_frame(), [600] * 64, [0] * 64, [0] * 63 + [450], None]
+    script = """function (t) { var S = STATES, k = Math.round(t * 2);
+      return {dist: 300, az: 1, presses: [0, 0, 0], zones: S[k % S.length], zones_sim: k === 5}; }""".replace("STATES", json.dumps(states))
+    frames = json.loads(c.eval("drawAll")(json.dumps(one("depth_image")), 2.9, script, 15))
+    assert len(frames) == 6 and all(f["kind"] == "depth_image" for f in frames), [f["kind"] for f in frames]
+    assert not [f for f in frames if f["err"]], [f["err"] for f in frames if f["err"]][:1]
+    texts = [t for f in frames for t in f["texts"]]
+    assert not [t for t in texts if "NaN" in t or "undefined" in t or "Infinity" in t], texts[:40]
+    first = frames[0]["texts"]
+    assert first.count("200") == 9 and first.count("600") == 53 and "200 mm" in first, first
+    assert any("no reading" in t for t in first) and any("in front of the wall (600 mm)" in t for t in first)
+    assert any("SIMULATED" in t for t in frames[5]["texts"]) and not any("SIMULATED" in t for t in first)
+    assert any("Waiting for the depth picture" in t for t in frames[4]["texts"])
 
 
 SCENE_KINDS = {"reagents": "pour"}                       # effects that name their picture something else

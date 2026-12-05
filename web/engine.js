@@ -802,6 +802,66 @@
     if (p.show !== 'distance') O.plot('Speed cm/s', -I.dv / 10);
   };
 
+  // ---------------------------------------------------------- depth picture
+  // Colour of a zone from how near it is: k = 0 the farthest of the picture, 1 the nearest.
+  // Nearer is brighter, on the light grid and on the page.
+  var DEPTH = [[0, '#17245a'], [0.35, '#5b3a9e'], [0.6, '#d0407a'], [0.8, '#ff8a3d'], [1, '#ffe066']];
+  function depthColor(k) { return stops(DEPTH, clamp(k, 0, 1)); }
+  // What stands in front of the wall, from the zones' own distances: sort the readings and
+  // take the widest gap between neighbours. It separates a near group from the wall behind only
+  // if it is wider than the spread of each group; a flat wall's readings spread a little and
+  // leave no such gap. With several things at several distances the widest gap may fall
+  // between two of them, and then no group is clean: nothing is counted.
+  // Returns {near: [zone indexes nearer than the wall], wall: nearest wall reading (mm) or null}.
+  function depthSplit(Z) {
+    var idx = [], i, n, best = -1, gap = 0;
+    for (i = 0; i < Z.length; i++) if (Z[i] != null) idx.push(i);
+    idx.sort(function (a, b) { return Z[a] - Z[b]; });
+    n = idx.length;
+    for (i = 0; i + 1 < n; i++) {
+      if (Z[idx[i + 1]] - Z[idx[i]] > gap) { gap = Z[idx[i + 1]] - Z[idx[i]]; best = i; }
+    }
+    if (best < 0) return { near: [], wall: n ? Z[idx[0]] : null };
+    var nearSpread = Z[idx[best]] - Z[idx[0]], wallSpread = Z[idx[n - 1]] - Z[idx[best + 1]];
+    if (!(gap > nearSpread && gap > wallSpread)) return { near: [], wall: Z[idx[0]] };
+    return { near: idx.slice(0, best + 1), wall: Z[idx[best + 1]] };
+  }
+
+  impl.depth_image = function (F) {
+    var I = F.I, O = F.O, Z = I.zones, i;
+    if (!Z) {
+      O.read('Nearest zone', 'no depth picture yet', '', null, 'measured');
+      O.screen('Depth picture', '--', 'waiting for the board');
+      O.show('depth_image', { zones: null });
+      return;
+    }
+    var lo = null, hi = null, none = 0;
+    for (i = 0; i < 64; i++) {
+      if (Z[i] == null) { none++; continue; }
+      if (lo == null || Z[i] < lo) lo = Z[i];
+      if (hi == null || Z[i] > hi) hi = Z[i];
+    }
+    var split = depthSplit(Z);
+    function k(d) { return hi > lo ? (hi - d) / (hi - lo) : 1; }
+    // The light grid: the picture shrunk to 3 x 3, each pixel the nearest zone of its block
+    // (8 zones a side do not split evenly in 3: blocks of 3, 3 and 2 zones).
+    for (var cell = 0; cell < 9; cell++) {
+      var best = null;
+      for (i = 0; i < 64; i++) {
+        if (Z[i] == null || Math.floor(Math.floor(i / 8) * 3 / 8) * 3 + Math.floor((i % 8) * 3 / 8) !== cell) continue;
+        if (best == null || Z[i] < best) best = Z[i];
+      }
+      O.add(cell, best == null ? [50, 50, 50] : depthColor(k(best)), 1);   // grey: no reading in the block
+    }
+    O.read('Nearest zone', lo == null ? 'no reading' : lo, lo == null ? '' : 'mm', 0, 'measured');
+    O.read('Zones with no reading', none, '/ 64', 0, 'measured');
+    O.read('Zones nearer than the wall', split.near.length, '/ 64', 0, 'calculated');
+    if (lo != null) O.plot('Nearest zone mm', lo);
+    O.screen('Nearest zone', lo == null ? '--' : Math.round(lo) + 'mm',
+             lo == null ? 'no reading anywhere' : split.near.length + ' zones in front', depthColor(1), split.near.length / 64);
+    O.show('depth_image', { zones: Z, lo: lo, hi: hi, none: none, near: split.near, wall: split.wall, sim: I.zonesSim });
+  };
+
   impl.tilt_ball = function (F) {
     var p = F.p, st = F.st, I = F.I, O = F.O, c = hex(p.color);
     if (st.x == null) { st.x = 1; st.y = 1; st.vx = 0; st.vy = 0; }
@@ -1754,12 +1814,17 @@
 
     var STEP_HISTORY = 64;                              // clock steps kept to find the usual one
     var DIST_MIN_MM = 20, DIST_MAX_MM = 4000;           // the VL53L5CX's published range
+    // Outside the sensor's range (catalog.py HARDWARE) a reading is not a distance: a covered
+    // sensor reports a few mm, nothing in view reports 32767 (the board sends 0 for a zone).
+    function mm(d) { return (d == null || !(d >= DIST_MIN_MM) || d >= DIST_MAX_MM) ? null : +d; }
     function inputs(raw, dt, now) {
       var prev = eng.prev || {}, I = {};
-      var d = raw.dist;
-      // Outside the sensor's range (catalog.py HARDWARE) a reading is not a distance: a covered
-      // sensor reports a few mm, nothing in view reports 32767.
-      I.dist = (d == null || !(d >= DIST_MIN_MM) || d >= DIST_MAX_MM) ? null : d;
+      I.dist = mm(raw.dist);
+      // The depth picture: 64 zones (row * 8 + col), each a distance or null, by the same rule;
+      // null when there is no picture. zones_sim: the page made it up (no board).
+      I.zones = null;
+      if (raw.zones && raw.zones.length === 64) I.zones = Array.prototype.map.call(raw.zones, mm);
+      I.zonesSim = !!(I.zones && raw.zones_sim);
       if (I.dist != null && prev.dist != null) {
         var v = -(I.dist - prev.dist) / dt;              // + = approaching
         I.dv = lerp(prev.dv || 0, clamp(v, -5000, 5000), 0.35);
@@ -1856,5 +1921,5 @@
     return eng;
   }
 
-  root.LabEngine = { create: create, IMU: IMU, median: median, periodStat: periodStat, impl: impl, hex: hex, indicatorColor: indicatorColor, titrationPh: titrationPh, tCritical: tCritical, ELEMENTS: ELEMENTS };
+  root.LabEngine = { create: create, IMU: IMU, median: median, periodStat: periodStat, impl: impl, hex: hex, indicatorColor: indicatorColor, depthColor: depthColor, depthSplit: depthSplit, titrationPh: titrationPh, tCritical: tCritical, ELEMENTS: ELEMENTS };
 })(typeof window !== 'undefined' ? window : globalThis);

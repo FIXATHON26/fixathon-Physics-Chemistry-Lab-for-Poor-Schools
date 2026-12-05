@@ -12,6 +12,7 @@ HARDWARE = """\
 Inputs
 - distance: time-of-flight sensor, 20 mm to about 4000 mm, 30 readings a second (closer than 20 mm, or covered, gives no reading). A REAL measurement \
 of how far the nearest thing in front of the board is (a wall, a hand, a book).
+- zones: the same sensor's depth picture, 8 x 8 distances, 15 a second, REAL. Only effects that need it (depth_image) switch it on; the distance input then also updates 15 times a second.
 - tilt / shake / spin: 6-axis motion sensor (acceleration in g, rotation in deg/s). REAL. Its scale ends at +/-2 g and +/-250 deg/s: \
 an impact or a fast spin beyond that reads as the limit and the page says it is clipped.
 - mic: the LAPTOP's microphone (the board has none), loudness of the room. REAL but uncalibrated; \
@@ -60,7 +61,13 @@ def T(default, desc):
 
 
 def fx(id, cat, name, desc, real, **params):
-    return {"id": id, "cat": cat, "name": name, "desc": desc, "real": real, "params": params}
+    return {"id": id, "cat": cat, "name": name, "desc": desc, "real": real, "params": params, "needs_zones": False}
+
+
+def zones(e):
+    """An effect that reads the distance sensor's 8 x 8 depth picture: while a plan uses one, the
+    page asks the board for it (fx token z1), which halves the sensor's rate to 15 Hz."""
+    return {**e, "needs_zones": True}
 
 
 EFFECTS = [
@@ -227,6 +234,12 @@ EFFECTS = [
        "Plots distance and speed against time: walk in front of the sensor, or let a cart roll.",
        "real measurement",
        show=E(["both", "distance", "velocity"], "both", "what to plot")),
+    zones(fx("depth_image", "physics", "Seeing with 64 pixels (depth picture)",
+             "The distance sensor's 8 x 8 zones, 15 pictures a second: each zone is the distance to the nearest "
+             "surface in its direction. The page draws the picture with the mm in each zone; the light grid shows "
+             "it shrunk to 3 x 3 (nearer = brighter); readouts give the nearest zone, the zones with no reading and "
+             "how many zones are nearer than the wall behind.",
+             "real measurement")),
     fx("tilt_ball", "physics", "Ball on a slope",
        "A ball of light rolls over the grid as the board is tilted (a = g sin θ) and clicks off the walls.",
        "tilt is real, the ball is simulated",

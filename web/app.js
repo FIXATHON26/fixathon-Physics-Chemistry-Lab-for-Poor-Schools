@@ -18,7 +18,7 @@
     return 'rgb(' + g(c[0]) + ',' + g(c[1]) + ',' + g(c[2]) + ')';
   }
 
-  var eng = null, plan = null;
+  var eng = null, plan = null, zoneEffects = {}, wantZones = false;
 
   // Words for the printed sheet and for sharing boards between groups. (The rest of the page's
   // words are where they were written; this is the place to translate for these parts.)
@@ -72,9 +72,22 @@
     return { dist: d >= 1500 ? null : d, ax: ax, ay: ay, az: az, gx: gx, gy: 0, gz: gz };
   }
 
+  // A made-up depth picture for the simulator, marked zones_sim so the drawing says so: a flat
+  // wall at the Distance slider (none at its far end, as for the distance) and a ball half as
+  // far away, which the two Tilt sliders move across the 8 x 8 zones.
+  function simZones() {
+    var d = +$('sDist').value, wallMm = d >= 1500 ? 0 : d, z = [];
+    var cx = 3.5 + 3.5 * Math.sin(+$('sRoll').value * Math.PI / 180), cy = 3.5 + 3.5 * Math.sin(+$('sPitch').value * Math.PI / 180);
+    for (var i = 0; i < 64; i++) {
+      var dx = i % 8 - cx, dy = Math.floor(i / 8) - cy;
+      z.push(dx * dx + dy * dy <= 4 ? Math.round((wallMm || 1500) / 2) : wallMm);
+    }
+    return z;
+  }
+
   // --------------------------------------------------------------- board
   var board = { port: null, reader: null, writer: null, connected: false, last: null, knob0: 0,
-                busy: false, busyAt: 0, sent: {}, warned: false, link: null };
+                busy: false, busyAt: 0, sent: {}, warned: false, link: null, zones: null };
   var enc = new TextEncoder();
 
   // What the page knows about the line from the board: its clock, when lines arrived, and whether
@@ -112,7 +125,7 @@
       try { await port.setSignals({ dataTerminalReady: true, requestToSend: false }); } catch (e) { /* not all ports have the lines */ }
       board.port = port;
       board.writer = port.writable.getWriter();
-      board.connected = true; board.last = null; board.sent = {}; board.busy = false; board.warned = false;
+      board.connected = true; board.last = null; board.sent = {}; board.busy = false; board.warned = false; board.zones = null;
       board.link = newLink(); eng.restartTiming();
       setBoardUi(); notice('');
       readLoop(port);
@@ -177,6 +190,7 @@
       if (L.raw != null && step === 0) return;                              // the same line twice
       if (step >= UINT32 / 2) {                                             // the clock went backwards: the board restarted
         L = board.link = newLink(); board.last = null; eng.restartTiming(); step = 0;
+        board.sent = {}; board.zones = null;                                // it forgot the lights, the motor, the depth picture
       }
       var first = L.raw == null, devGap = step / 1000, hostGap = first ? 0 : at - L.host;
       L.raw = v[13]; L.dev += devGap; L.host = at;
@@ -195,6 +209,8 @@
       board.last = { dist: v[0], ax: v[1], ay: v[2], az: v[3], gx: v[4], gy: v[5], gz: v[6], knob: v[7],
                      mask: v[8], presses: [v[9], v[10], v[11]], dev: L.dev };
       if (firstLive) board.knob0 = v[7];
+    } else if (m.type === 'event' && p.key === 'z' && Array.isArray(p.value) && p.value.length === 64) {
+      board.zones = p.value;               // the depth picture, 0 = no reading; the board sends it only when it changes
     }
   }
 
@@ -234,6 +250,10 @@
     if (!board.connected) return;
     if (board.busy && now - board.busyAt < 0.3) return;
     var s = board.sent, tok = [], i;
+
+    // The depth picture only while the experiment needs it: it halves the sensor's rate.
+    var z = wantZones ? 'z1' : 'z0';
+    if (z !== s.z) { tok.push(z); s.z = z; if (!wantZones) board.zones = null; }
 
     var px = O.px.map(hexOf).join('');
     if (px !== s.px) { tok.push('p' + px); s.px = px; }
@@ -349,9 +369,11 @@
       r.knob = L.knob - board.knob0 + sim.knob;
       r.down = sim.down.map(function (d, i) { return d || !!(L.mask & (1 << i)); });
       r.presses = sim.presses.map(function (n, i) { return n + L.presses[i]; });
+      if (board.zones) r.zones = board.zones;
     } else {
       r = simInputs(now);
       r.knob = sim.knob; r.down = sim.down.slice(); r.presses = sim.presses.slice();
+      if (wantZones) { r.zones = simZones(); r.zones_sim = true; }
     }
     r.mic = micOn ? micLevel : +$('sMic').value / 100;   // the board has no microphone: the laptop listens
     return r;
@@ -705,6 +727,7 @@
   function loadPlan(p, source) {
     plan = p;
     eng.load(p);
+    wantZones = (p.effects || []).some(function (e) { return zoneEffects[e.effect]; });
     sim.knob = 0;
     if (board.last) board.knob0 = board.last.knob;
     lastReads = []; readKinds = {}; chart.series = {}; chart.order = []; readKey = ''; $('reads').textContent = '';
@@ -948,6 +971,7 @@
     try {
       var data = await (await fetch('/api/catalog')).json();
       catalog = data.catalog;
+      catalog.effects.forEach(function (e) { if (e.needs_zones) zoneEffects[e.id] = true; });
       var count = { physics: 0, chemistry: 0 };
       data.presets.forEach(function (p) {
         var b = el('button', p.subject);
