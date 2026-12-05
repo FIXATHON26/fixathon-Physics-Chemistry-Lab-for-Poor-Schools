@@ -697,7 +697,10 @@ def test_induction_board_screen_lines_through_the_coil_follow_the_engine_s_flux(
         y0, y1 = geo["caxy"] - geo["crad"], geo["caxy"] + geo["crad"]
         drawn = _net_crossings(d["ops"], (geo["field"], geo["yellow"]), cx, y0, y1)
         lit = _net_crossings(d["ops"], (geo["yellow"],), cx, y0, y1)
-        assert drawn == want == lit, (mm, phi, want, drawn, lit)
+        # every line leaves the magnet once: those lit yellow are exactly the ones through the coil
+        yellow = sum(1 for op in d["ops"] if op[0] == "line" and op[5] == geo["yellow"] and op[1:3] == [geo["mxc"], geo["caxy"]]
+                     and op[3:5] != op[1:3])
+        assert drawn == want == lit == yellow, (mm, phi, want, drawn, lit, yellow)
         seen.add(want)
     assert len(seen) >= 3 and 0 in seen                                               # none far away, more and more near
 
