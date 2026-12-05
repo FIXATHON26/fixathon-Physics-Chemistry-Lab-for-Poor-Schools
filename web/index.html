@@ -16,6 +16,7 @@
   <span id="boardState" class="pill">Simulator</span>
   <button id="connect" type="button">Connect board</button>
   <label class="check"><input id="soundOn" type="checkbox" checked> Laptop sound</label>
+  <button id="projector" type="button" aria-pressed="false" title="Big drawing and readouts for the whole class">Projector</button>
   <button id="make" type="button" class="primary make">For teachers: make an experiment</button>
 </header>
 
@@ -76,7 +77,7 @@
 
 <div id="sheet" aria-hidden="true"></div>
 
-<main>
+<main id="app">
   <!-- 1. Experiments: pick one and do it. -->
   <section id="ask" aria-label="Experiments">
     <h2 class="first">START HERE</h2>
@@ -151,6 +152,14 @@
   <!-- 3. Plan -->
   <section id="plan" aria-label="Plan">
     <button id="print" type="button" class="small" disabled>Print this experiment</button>
+    <!-- Who does what: every child in the group gets every job in turn. -->
+    <details id="roles" class="roles">
+      <summary>Who does what <span id="rolesNow" class="muted"></span></summary>
+      <label for="names" class="muted">Names in the group, separated by commas</label>
+      <input id="names" type="text" placeholder="Ama, Kofi, Linh, Juma">
+      <ol id="roleList" class="roleList"></ol>
+      <button id="nextTurn" type="button" class="small">Next turn</button>
+    </details>
     <!-- Predict first, then measure: each trial goes in the notebook beside the prediction. -->
     <div id="predict" class="predict" hidden>
       <h3>Predict first</h3>
@@ -167,7 +176,7 @@
       </div>
       <p id="predMsg" class="muted"></p>
       <table id="predBook" class="book" hidden>
-        <thead><tr><th>Trial</th><th>Predicted</th><th>Measured</th><th>Difference</th></tr></thead>
+        <thead><tr><th>Trial</th><th>Predicted</th><th>Measured</th><th>Difference</th><th>Hands</th></tr></thead>
         <tbody id="predRows"></tbody>
       </table>
     </div>

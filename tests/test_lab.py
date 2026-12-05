@@ -1421,10 +1421,37 @@ def test_page_predict_first_then_record_trials_in_the_notebook():
     c.eval("fire('doFall', 'click'); frames(90); fire('predRecord', 'click'); fire('predRecord', 'click')")
     assert c.eval("els.predRows.children.length") == 2 and c.eval("els.predBook.hidden") is False
     row = c.eval("JSON.stringify(els.predRows.children[0].children.map(function (td) { return td.textContent; }))")
-    trial, predicted, measured, diff = json.loads(row)
+    trial, predicted, measured, diff, hands = json.loads(row)
     assert trial == "1" and predicted == "250 ms" and measured.endswith(" ms") and float(measured[:-3]) > 0
     c.eval("fire('predAgain', 'click')")
     assert c.eval("els.predRecord.disabled") is True and c.eval("els.predRows.children.length") == 2
+
+
+def test_page_roles_rotate_every_turn_and_every_recorded_trial():
+    c, pump, load = _page()
+    assert c.eval("document.getElementById('roleList').children.length") == 0   # no names, no roles
+    c.eval("els.names.value = 'Ama, Kofi，Linh'; fire('names', 'change')")   # a Chinese comma too
+    assert c.eval("els.roleList.children.length") == 4
+    # The stand-in DOM keeps old children when textContent is cleared: read the four drawn last.
+    first = lambda: c.eval("els.roleList.children[els.roleList.children.length - 4].children[0].textContent")
+    assert first() == "Ama" and "Ama has the board" in c.eval("els.rolesNow.textContent")
+    c.eval("fire('nextTurn', 'click')")
+    assert first() == "Kofi"
+    # A recorded trial notes who had the board, then the board moves on.
+    load("free_fall")
+    c.eval("els.predIn.value = '250'; fire('predLock', 'click'); fire('doFall', 'click'); frames(90); fire('predRecord', 'click')")
+    hands = c.eval("els.predRows.children[0].children[4].textContent")
+    assert hands == "Kofi" and first() == "Linh"
+    c.eval("fire('nextTurn', 'click')")
+    assert first() == "Ama"                                             # round again
+
+
+def test_page_projector_mode_toggles():
+    c, pump, load = _page()
+    c.eval("fire('projector', 'click')")
+    assert "projector" in c.eval("els.app.className")
+    c.eval("fire('projector', 'click')")
+    assert "projector" not in c.eval("els.app.className")
 
 
 def test_page_make_panel_designs_then_makes():

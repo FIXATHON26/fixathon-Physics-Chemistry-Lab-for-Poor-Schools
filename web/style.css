@@ -142,6 +142,22 @@ details summary { cursor: pointer; color: var(--dim); font-size: 13px; font-weig
 .sliders .row { grid-column: 1 / -1; }
 .sliders label.live input { opacity: .45; pointer-events: none; }
 
+/* who does what */
+.roles { margin-bottom: 12px; }
+.roles input { width: 100%; margin: 4px 0 8px; background: #10141a; border: 1px solid var(--line); border-radius: 8px; padding: 6px 8px; }
+.roleList { margin: 0 0 8px; padding-left: 20px; }
+.roleList b { color: var(--accent); }
+
+/* projector: the drawing, readouts and steps big enough for the back of the room */
+main.projector { grid-template-columns: minmax(0, 1.6fr) minmax(320px, 1fr); }
+main.projector #ask, main.projector #sensors, main.projector .keys { display: none; }
+main.projector .banner { font-size: 28px; }
+main.projector .read b { font-size: 34px; }
+main.projector .read span { font-size: 16px; }
+main.projector #planBody { font-size: 19px; }
+main.projector #planBody h2.title { font-size: 28px; }
+main.projector .predict .locked, main.projector .book { font-size: 20px; }
+
 /* predict first */
 .predict { border: 1px solid #4a3b10; background: #1c1a12; border-radius: 12px; padding: 12px 14px; margin-bottom: 14px; }
 .predict h3 { margin-top: 0; }

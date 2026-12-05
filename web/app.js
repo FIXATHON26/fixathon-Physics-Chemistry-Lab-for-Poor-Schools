@@ -556,6 +556,37 @@
     }
   }
 
+  // ------------------------------------------------------ who does what
+  // One board per group: the jobs move round every turn (and every recorded trial), so
+  // every child gets their hands on the experiment, not only the boldest one.
+  var ROLES = [['Hands', 'does the experiment with the board'], ['Reader', 'calls out the numbers'],
+               ['Scribe', 'writes the notebook'], ['Checker', 'compares with the prediction']];
+  var group = { names: [], turn: 0 };
+
+  function who(j) { return group.names.length ? group.names[(j + group.turn) % group.names.length] : ''; }
+
+  function showRoles() {
+    var list = $('roleList');
+    list.textContent = '';
+    if (!group.names.length) { $('rolesNow').textContent = ''; return; }
+    ROLES.forEach(function (r, j) {
+      var li = el('li');
+      li.appendChild(el('b', null, who(j)));
+      li.appendChild(document.createTextNode(' ' + r[0] + ': ' + r[1]));
+      list.appendChild(li);
+    });
+    $('rolesNow').textContent = '(turn ' + (group.turn + 1) + ': ' + who(0) + ' has the board)';
+  }
+
+  function setNames(text) {
+    group.names = String(text || '').split(/[,，、;]/).map(function (x) { return x.trim(); }).filter(Boolean);
+    group.turn = 0;
+    try { localStorage.setItem('labNames', group.names.join(', ')); } catch (e) { /* private mode */ }
+    showRoles();
+  }
+
+  function nextTurn() { if (group.names.length) { group.turn++; showRoles(); } }
+
   // ------------------------------------------------------ predict first
   // The student writes a number down before doing the experiment, then records each trial
   // beside it: the readout named in plan.predict.read, at the moment they press Record.
@@ -597,8 +628,9 @@
     var tr = el('tr');
     [String(++pred.trials), pred.value + u, fmt(r) + (r.unit ? ' ' + r.unit : ''),
      (d >= 0 ? '+' : '') + d.toFixed(r.digits) + u + (m !== 0 ? ' (' + (d / Math.abs(m) * 100 >= 0 ? '+' : '') + (d / Math.abs(m) * 100).toFixed(0) + '%)' : '')
-    ].forEach(function (c) { tr.appendChild(el('td', null, c)); });
+    , who(0) || '—'].forEach(function (c) { tr.appendChild(el('td', null, c)); });
     $('predRows').appendChild(tr); $('predBook').hidden = false;
+    nextTurn();
     $('predMsg').textContent = 'Recorded. Why might the measurement differ from your prediction? Do another trial, or make a new prediction.';
   }
 
@@ -860,6 +892,14 @@
     $('mic').addEventListener('click', toggleListen);
     $('go').addEventListener('click', submit);
     $('predLock').addEventListener('click', lockIn);
+    $('names').addEventListener('change', function () { setNames(this.value); });
+    $('nextTurn').addEventListener('click', nextTurn);
+    try { var saved = localStorage.getItem('labNames'); if (saved) { $('names').value = saved; setNames(saved); } } catch (e) { /* none */ }
+    $('projector').addEventListener('click', function () {
+      var on = !/\bprojector\b/.test($('app').className);
+      $('app').className = on ? 'projector' : '';
+      this.setAttribute('aria-pressed', on ? 'true' : 'false');
+    });
     $('predRecord').addEventListener('click', recordTrial);
     $('predAgain').addEventListener('click', function () { lockPrediction(false); });
     $('predIn').addEventListener('keydown', function (e) { if (e.key === 'Enter') { e.preventDefault(); lockIn(); } });
