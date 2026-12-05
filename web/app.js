@@ -768,6 +768,7 @@
     box.appendChild(reveal(el('h4', 'title', d.title), i++));
     var tags = el('div', 'tags');
     tags.appendChild(el('span', null, SUBJECT[d.subject] || d.subject));
+    if (made && SOURCE[made.source]) tags.appendChild(el('span', null, SOURCE[made.source]));
     box.appendChild(reveal(tags, i++));
     function part(label, text) {
       if (!text) return;
@@ -820,13 +821,17 @@
     said.push(text);
     $('said').appendChild(el('li', null, text));
     $('text').value = '';
+    wsNotice('Designing the experiment…');     // Claude takes some seconds
     try {
       var data = await (await fetch('/api/make', {
-        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ text: text })
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        // the design shown now, so "make it green" changes it instead of starting again
+        body: JSON.stringify({ text: text, current: made ? made.plan : null })
       })).json();
       if (data.error) { wsNotice(data.error); return; }
       made = data;
       renderDesign(data.design);
+      wsNotice(data.notice || '');
       // A new design: what was made from the old one no longer applies.
       $('build').className = 'empty'; $('build').textContent = 'Press OK to make it.'; $('toBench').hidden = true;
       say('Here is a design: ' + data.design.title + '. Say what to change, or press OK.');

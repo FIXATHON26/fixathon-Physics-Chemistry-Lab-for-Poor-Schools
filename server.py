@@ -114,6 +114,11 @@ a class and the students: short, concrete sentences.
 - `questions`: two or three discussion questions.
 - `spoken_reply`: one or two sentences, read aloud to the teacher as soon as the plan is ready: \
 what is set up and the first thing to do.
+- `design`: for the teacher, how this experiment stands in for the real one. `goal`: what the \
+children learn today. `real_lab`: what a school with a lab would do. `board_is`: what the board \
+stands for. `pairs`: one entry per step, in the same order as `steps`: `real` is what happens at \
+that moment in a real lab, and `feedback` is what the class gets instead, each on one channel \
+({", ".join(presets.CHANNELS)}; `page` is the drawing on the laptop) with what it shows.
 
 The message may include the plan now running on the board. If the teacher is asking to change \
 it ("make the flame green", "slower"), keep everything they did not ask to change. If they are \
@@ -161,9 +166,23 @@ SCHEMA = {
         "explanation": {"type": "string"},
         "questions": {"type": "array", "items": {"type": "string"}},
         "spoken_reply": {"type": "string"},
+        "design": {
+            "type": "object",
+            "properties": {
+                "goal": {"type": "string"}, "real_lab": {"type": "string"}, "board_is": {"type": "string"},
+                "pairs": {"type": "array", "items": {
+                    "type": "object",
+                    "properties": {"real": {"type": "string"}, "feedback": {"type": "array", "items": {
+                        "type": "object",
+                        "properties": {"channel": {"type": "string", "enum": presets.CHANNELS},
+                                       "show": {"type": "string"}},
+                        "required": ["channel", "show"], "additionalProperties": False}}},
+                    "required": ["real", "feedback"], "additionalProperties": False}},
+            },
+            "required": ["goal", "real_lab", "board_is", "pairs"], "additionalProperties": False},
     },
     "required": ["title", "subject", "summary", "honesty", "setup", "controls", "reagents", "reactions",
-                 "effects", "steps", "explanation", "questions", "spoken_reply"],
+                 "effects", "steps", "explanation", "questions", "spoken_reply", "design"],
     "additionalProperties": False,
 }
 
@@ -323,6 +342,46 @@ async def _ask(content: str):
     )
 
 
+def claude_design(raw, plan: dict) -> dict:
+    """Claude's design, in the shape of presets.DESIGNS: one row per step of the normalised plan
+    (rows past the steps are dropped, missing ones left empty), unknown channels dropped."""
+    raw = raw if isinstance(raw, dict) else {}
+    pairs = raw.get("pairs") if isinstance(raw.get("pairs"), list) else []
+    rows = []
+    for i in range(len(plan["steps"])):
+        q = pairs[i] if i < len(pairs) and isinstance(pairs[i], dict) else {}
+        fb = [(f.get("channel"), str(f.get("show") or "")) for f in (q.get("feedback") or [])
+              if isinstance(f, dict) and f.get("channel") in presets.CHANNELS and str(f.get("show") or "").strip()]
+        rows.append((str(q.get("real") or ""), fb))
+    return {"goal": str(raw.get("goal") or ""), "real_lab": str(raw.get("real_lab") or ""),
+            "board_is": str(raw.get("board_is") or ""), "steps": rows}
+
+
+async def try_claude(text: str, current: dict | None) -> tuple[dict | None, dict | None, str | None]:
+    """(raw answer, normalised plan, None) from Claude, or (None, None, the reason it failed)."""
+    try:
+        raw = await claude_plan(text[:2000], current)
+        plan = normalize_plan(raw)
+        if plan["effects"]:
+            return raw, plan, None
+        return None, None, "Claude's plan had no effect that can run."
+    except ValueError as e:
+        return None, None, str(e)
+    except anthropic.AuthenticationError:
+        return None, None, "The Claude credentials are not valid."
+    except anthropic.PermissionDeniedError:
+        return None, None, "These Claude credentials may not use this model."
+    except anthropic.RateLimitError:
+        return None, None, "Too many Claude requests. Try again in a moment."
+    except anthropic.APIStatusError as e:
+        return None, None, f"The Claude service returned an error ({e.status_code})."
+    except anthropic.APIConnectionError:
+        return None, None, "Cannot reach the Claude service. Check the network."
+    except NoCredentials:
+        return None, None, ("Claude is not set up yet: run \"ant auth login\" in a terminal, or set "
+                            "ANTHROPIC_API_KEY, then restart the server.")
+
+
 async def api_plan(request: Request) -> JSONResponse:
     try:
         body = await request.json()
@@ -333,27 +392,9 @@ async def api_plan(request: Request) -> JSONResponse:
         return JSONResponse({"error": "Nothing was heard"}, status_code=400)
     current = body.get("current") if isinstance(body.get("current"), dict) else None
 
-    problem = None
-    try:
-        plan = normalize_plan(await claude_plan(text[:2000], current))
-        if plan["effects"]:
-            return JSONResponse({"plan": plan, "source": "claude", "model": MODEL})
-        problem = "Claude's plan had no effect that can run."
-    except ValueError as e:
-        problem = str(e)
-    except anthropic.AuthenticationError:
-        problem = "The Claude credentials are not valid."
-    except anthropic.PermissionDeniedError:
-        problem = "These Claude credentials may not use this model."
-    except anthropic.RateLimitError:
-        problem = "Too many Claude requests. Try again in a moment."
-    except anthropic.APIStatusError as e:
-        problem = f"The Claude service returned an error ({e.status_code})."
-    except anthropic.APIConnectionError:
-        problem = "Cannot reach the Claude service. Check the network."
-    except NoCredentials:
-        problem = "Claude is not set up yet: run \"ant auth login\" in a terminal, or set ANTHROPIC_API_KEY, then restart the server."
-
+    _, plan, problem = await try_claude(text, current)
+    if plan:
+        return JSONResponse({"plan": plan, "source": "claude", "model": MODEL})
     plan, note = offline_plan(text)
     return JSONResponse({"plan": plan, "source": "offline", "notice": f"{problem} {note}"})
 
@@ -372,16 +413,19 @@ async def api_preset(request: Request) -> JSONResponse:
     return JSONResponse({"plan": normalize_plan(p), "source": "preset"})
 
 
-def design_of(p: dict) -> dict:
-    """How a built-in experiment was designed, for the teachers' Make panel: each step
-    beside what happens in a real lab and what the class gets instead."""
+def design_of(p: dict, d: dict | None = None, hands: str | None = None) -> dict:
+    """How an experiment was designed, for the teachers' Make panel: each step beside what
+    happens in a real lab and what the class gets instead. `d` is the design (a built-in
+    one from presets.DESIGNS, or Claude's after claude_design); a built-in is looked up by id."""
     plan = normalize_plan(p)
-    d = presets.DESIGNS.get(p["id"], {})
+    if d is None:
+        d = presets.DESIGNS.get(p.get("id"), {})
     rows = d.get("steps") or [("", [])] * len(plan["steps"])
     return {
         "title": plan["title"], "subject": plan["subject"],
         "goal": d.get("goal") or plan["summary"], "real_lab": d.get("real_lab", ""),
-        "board_is": d.get("board_is", ""), "hands": presets.HANDS.get(p["id"], ""),
+        "board_is": d.get("board_is", ""),
+        "hands": presets.HANDS.get(p.get("id"), "") if hands is None else hands,
         "setup": plan["setup"], "honesty": plan["honesty"],
         "effects": [{"effect": e["effect"], "name": catalog.BY_ID[e["effect"]]["name"]} for e in plan["effects"]],
         "steps": [{"step": s, "real": real, "feedback": [{"channel": c, "show": w} for c, w in fb]}
@@ -390,18 +434,29 @@ def design_of(p: dict) -> dict:
 
 
 async def api_make(request: Request) -> JSONResponse:
-    """The teachers' Make panel (a demo: no Claude call). What the teacher said picks the
-    nearest built-in experiment; the page shows its design, then builds it on OK."""
+    """The teachers' Make panel. Claude designs the experiment from what the teacher said (and,
+    when the teacher is changing a design, the plan shown now); if Claude cannot be reached the
+    nearest built-in experiment is shown instead, with the reason. The page builds it on OK."""
     try:
         body = await request.json()
     except json.JSONDecodeError:
         return JSONResponse({"error": "The request is not JSON"}, status_code=400)
     text = str(body.get("text") or "").strip()
-    p = presets.match(text) if text else None
+    if not text:
+        return JSONResponse({"error": "Nothing was heard"}, status_code=400)
+    current = body.get("current") if isinstance(body.get("current"), dict) else None
+
+    raw, plan, problem = await try_claude(text, current)
+    if plan:
+        hands = "; ".join(f'{c["control"]}: {c["role"]}' for c in plan["controls"] if c["role"])
+        return JSONResponse({"design": design_of(plan, claude_design(raw.get("design"), plan), hands),
+                             "plan": plan, "source": "claude", "model": MODEL})
+    p = presets.match(text)
     if not p:
-        return JSONResponse({"error": "No built-in experiment matches that yet. Name the topic, "
-                                      "for example \"refraction\", \"titration\" or \"induction\"."})
-    return JSONResponse({"design": design_of(p), "plan": normalize_plan(p), "source": "preset"})
+        return JSONResponse({"error": f"{problem} No built-in experiment matches that either. Name the "
+                                      "topic, for example \"refraction\", \"titration\" or \"induction\"."})
+    return JSONResponse({"design": design_of(p), "plan": normalize_plan(p), "source": "offline",
+                         "notice": f"{problem} Showing the nearest built-in experiment: {p['title']}."})
 
 
 async def api_sw(_: Request) -> Response:

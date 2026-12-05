@@ -61,11 +61,14 @@ experiment, the children learn titration today"); the speech is turned into text
   lab and what the class gets instead: the light grid, the buzz, a sound, the small
   screen, the drawing on the page.
 
-In this demo the design comes from the built-in experiments: what the teacher says picks
-the nearest one, and the three featured experiments carry the full step-by-step pairing
-of real lab and feedback ([presets.py](presets.py), `DESIGNS`). No Claude call is made.
-[server.py](server.py) also holds a Claude planner (`/api/plan`) that builds a new
-experiment from the same building blocks; the page does not use it yet.
+Claude designs it ([server.py](server.py), `/api/make`): from what the teacher said it builds
+a new experiment out of the same building blocks as the built-in ones, with the design and
+one real-lab and feedback pair per step. The server checks the answer before the page sees
+it: unknown effects, settings, colours and feedback channels are dropped or replaced by
+defaults. Saying more sends the design shown now, so "make it green" changes it rather than
+starting again. If Claude cannot be reached (no credentials, no internet, a refusal), the
+nearest built-in experiment is shown instead and the panel says why; the three featured
+ones carry the full step-by-step pairing ([presets.py](presets.py), `DESIGNS`).
 Everything else works offline from the built-in list.
 
 ## What the student's hands do
@@ -247,10 +250,17 @@ python server.py               # then open http://localhost:8000 in Chrome or Ed
 Chrome or Edge on a computer is required: the page uses Web Serial for the board.
 The Make panel's speech input uses the browser's speech recognition, which sends the
 audio to the browser vendor's service, so it needs the internet; typing works offline.
-No Claude credentials are needed.
+The Make panel uses Claude when the server finds credentials: run `ant auth login` once, or set
+`ANTHROPIC_API_KEY`, then start the server. Without them everything works, and the Make panel
+shows the nearest built-in experiment.
 
-Settings: `LAB_PORT`. For the unused Claude planner: `LAB_MODEL` (default
-`claude-opus-5-5`), `LAB_EFFORT` (default `low`).
+Each design is one request to `claude-opus-5-5` at effort `low`. Estimated, not measured
+(tokens counted as characters / 4): the instructions and answer format are about 9,000 input
+tokens, cached between requests, and a design is about 2,000 to 3,000 output tokens. At
+$4 per million input and $20 per million output tokens that is about $0.10 for the first
+request and about $0.05 for each one within the next five minutes.
+
+Settings: `LAB_PORT`, `LAB_MODEL` (default `claude-opus-5-5`), `LAB_EFFORT` (default `low`).
 
 ## Tests
 
@@ -296,7 +306,8 @@ credentials at hand:
   not measured.
 - **In a real browser.** Layout, Web Serial, and the teachers' speech input.
 - **A live Claude request.** The request code follows the SDK's documented shapes and
-  its fallback path is tested, but no plan has come back from the API yet.
+  the tests feed it made-up answers and failures, but no design has come back from the API
+  yet, so neither its quality nor its real cost and time are known.
 
 ## Files
 
