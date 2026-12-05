@@ -17,6 +17,7 @@
 
   // ------------------------------------------------------------ 1. the drawer (mirror of the C block)
   var LAB_W = 160, LAB_H = 80, LAB_KV = 24, LAB_VLEN = 12, LAB_TEXT = 26, LAB_WIN = 16, LAB_WINS = 8;
+  var LAB_NUM_MAX = 2147483647;            // a number is held in thousandths in 32 bits: beyond, it saturates
   // Which accelerometer axis runs along the screen's long side, and its sign: the same pair as in
   // firmware/project.yaml. NOT CHECKED ON A BOARD (README, "not yet tried").
   var LAB_LONG_AXIS = 1, LAB_LONG_SIGN = 1;
@@ -30,7 +31,12 @@
     15491, 15582, 15668, 15749, 15826, 15897, 15964, 16026, 16083, 16135, 16182, 16225, 16262, 16294, 16322, 16344,
     16362, 16374, 16382, 16384];
 
-  function idiv(a, b) { var q = a / b; return q < 0 ? Math.ceil(q) : Math.floor(q); }   // C's integer division
+  // Integer arithmetic as C does it. Every value stays below 2^53, so a JS division is exact before it is
+  // rounded; C needs 64 bits where a comment says so.
+  function lab_idiv(a, b) { var q = a / b; return q < 0 ? Math.ceil(q) : Math.floor(q); }   // C's a / b
+  function lab_fdiv(a, b) { return Math.floor(a / b); }                                       // floor
+  function lab_rdiv(a, b) { return lab_fdiv(2 * a + b, 2 * b); }                              // nearest
+  function lab_clamp(x, a, b) { return x < a ? a : x > b ? b : x; }
   function lab_sin(d) {
     d %= 360; if (d < 0) d += 360;
     if (d <= 90) return LAB_SIN[d];
@@ -39,16 +45,13 @@
     return -LAB_SIN[360 - d];
   }
   function lab_cos(d) { return lab_sin(d + 90); }
-  function lab_fdiv(a, b) { return Math.floor(a / b); }
-  function lab_rdiv(a, b) { return lab_fdiv(2 * a + b, 2 * b); }
   function lab_isqrt(n) {
     if (n <= 0) return 0;
-    var x = n, y = Math.floor((x + 1) / 2);
-    while (y < x) { x = y; y = Math.floor((x + Math.floor(n / x)) / 2); }
+    var x = n, y = lab_fdiv(x + 1, 2);
+    while (y < x) { x = y; y = lab_fdiv(x + lab_fdiv(n, x), 2); }
     return x;
   }
-  function lab_clamp(x, a, b) { return x < a ? a : x > b ? b : x; }
-  function lab_hash(i) { return Math.imul(i, -1640531535) >>> 0; }
+  function lab_hash(i) { return Math.imul(i, -1640531535) >>> 0; }   // C: (uint32_t)i * 2654435761u
   function lab_g(d, h, z) { return lab_sin(d) * z - lab_cos(d) * h; }
   function lab_angle(h, z) {
     var lo = 0, hi = 180;
@@ -57,9 +60,10 @@
     return lo;
   }
   function lab_hex1(c) {
-    if (c >= '0' && c <= '9') return c.charCodeAt(0) - 48;
-    if (c >= 'a' && c <= 'f') return c.charCodeAt(0) - 87;
-    if (c >= 'A' && c <= 'F') return c.charCodeAt(0) - 55;
+    var k = c.charCodeAt(0);
+    if (k >= 48 && k <= 57) return k - 48;
+    if (k >= 97 && k <= 102) return k - 87;
+    if (k >= 65 && k <= 70) return k - 55;
     return -1;
   }
   function lab_rgb565(rgb) {
@@ -72,41 +76,49 @@
   // the surface's highlight, not as a grey fill. Solids (lumps, grains) keep their own colour.
   function lab_tint(rgb) {
     var r = (rgb >> 16) & 255, g = (rgb >> 8) & 255, b = rgb & 255;
-    var mx = Math.max(r, g, b), mn = Math.min(r, g, b);
+    var mx = r > g ? r : g, mn = r < g ? r : g;
+    if (b > mx) mx = b;
+    if (b < mn) mn = b;
     if (mx === 0) return 0;
     var s = mx - mn;
-    return lab_rgb565((idiv(r * s, mx) << 16) | (idiv(g * s, mx) << 8) | idiv(b * s, mx));
+    return lab_rgb565((lab_idiv(r * s, mx) << 16) | (lab_idiv(g * s, mx) << 8) | lab_idiv(b * s, mx));
   }
-  function lab_find(st, k) {
-    for (var i = 0; i < st.nkv; i++) if (st.key[i] === k) return i;
+
+  // The values of a picture or an event: up to LAB_KV keys of 2 letters, values of up to LAB_VLEN characters.
+  function lab_kvnew() { return { key: [], val: [], nkv: 0 }; }
+  function lab_find(kv, k) {
+    for (var i = 0; i < kv.nkv; i++) if (kv.key[i] === k) return i;
     return -1;
   }
-  function lab_num(st, k, def) {
-    var i = lab_find(st, k);
+  // A decimal value in thousandths (3 decimals kept, the rest dropped), or def if it is not a number.
+  function lab_num(kv, k, def) {
+    var i = lab_find(kv, k);
     if (i < 0) return def;
-    var s = st.val[i], p = 0, neg = false, any = false, dec = -1, v = 0;
-    if (s.charAt(0) === '-') { neg = true; p = 1; }
+    var s = kv.val[i], p = 0, neg = 0, any = 0, dec = -1, v = 0;
+    if (s.charAt(0) === '-') { neg = 1; p = 1; }
     for (; p < s.length; p++) {
-      var c = s.charAt(p);
-      if (c === '.' && dec < 0) { dec = 0; continue; }
-      if (c < '0' || c > '9') return def;
-      any = true;
-      if (dec < 0) v = v * 10 + (c.charCodeAt(0) - 48);
-      else if (dec < 3) { v = v * 10 + (c.charCodeAt(0) - 48); dec++; }
+      var c = s.charCodeAt(p);
+      if (c === 46 && dec < 0) { dec = 0; continue; }
+      if (c < 48 || c > 57) return def;
+      any = 1;
+      if (dec < 0) v = v * 10 + (c - 48);
+      else if (dec < 3) { v = v * 10 + (c - 48); dec++; }
     }
     if (!any) return def;
     if (dec < 0) dec = 0;
     while (dec < 3) { v *= 10; dec++; }
-    return neg ? -v : v;
+    if (v > LAB_NUM_MAX) v = LAB_NUM_MAX;
+    return neg ? 0 - v : v;
   }
-  function lab_col(st, k) {
-    var i = lab_find(st, k);
-    if (i < 0 || st.val[i].length !== 6) return -1;
+  function lab_col(kv, k) {
+    var i = lab_find(kv, k);
+    if (i < 0 || kv.val[i].length !== 6) return -1;
     var v = 0;
-    for (var j = 0; j < 6; j++) { var h = lab_hex1(st.val[i].charAt(j)); if (h < 0) return -1; v = v * 16 + h; }
+    for (var j = 0; j < 6; j++) { var h = lab_hex1(kv.val[i].charAt(j)); if (h < 0) return -1; v = v * 16 + h; }
     return v;
   }
-  function lab_is(st, k, word) { var i = lab_find(st, k); return i >= 0 && st.val[i] === word; }
+  function lab_is(kv, k, want) { var i = lab_find(kv, k); return i >= 0 && kv.val[i] === want; }
+  // n characters of s from `from`, at most max (C: into a buffer of max + 1).
   function lab_copy(s, from, n, max) { if (n > max) n = max; if (n < 0) n = 0; return s.substr(from, n); }
 
   function lab_text(st, r, g, b, level, l1, l2, l3) {
@@ -118,7 +130,7 @@
     if (!st.kind) st.dirty = 1;
   }
   function lab_new() {
-    return { kind: '', key: [], val: [], nkv: 0, text: [], ntext: 0, dcol: 0, dlevel: 0, d1: '', d2: '', d3: '',
+    return { kind: '', kv: lab_kvnew(), text: ['', ''], ntext: 0, dcol: 0, dlevel: 0, d1: '', d2: '', d3: '',
              tilt: 0, side: 1, prev: 0, havePrev: 0, ss: 0, nss: 0, wins: [0, 0, 0, 0, 0, 0, 0, 0], nwins: 0, wi: 0,
              fx: '', fxAt: 0, burst: 0, burstRate: 0, burstAt: 0, dirty: 1, anim: 0 };
   }
@@ -133,31 +145,31 @@
     }
     return i;
   }
+  // One token of the fx line, its letter apart: s is the rest, n characters (C: not 0-terminated).
   function lab_take(st, letter, s, now) {
     var n = s.length, i, k;
     if (letter === 'd') {
-      var p = [];
+      var p = [0, 0, 0], np = 0, rgb = [0, 0, 0], c;
       if (n < 9) return;
-      for (i = 8; i < n && p.length < 3; i++) if (s.charAt(i) === '|') p.push(i);
-      if (p.length < 3) return;
-      var rgb = [];
-      for (var c = 0; c < 3; c++) {
+      for (i = 8; i < n && np < 3; i++) if (s.charAt(i) === '|') p[np++] = i;
+      if (np < 3) return;
+      for (c = 0; c < 3; c++) {
         var hi = lab_hex1(s.charAt(2 * c)), lo = lab_hex1(s.charAt(2 * c + 1));
-        rgb.push((hi < 0 ? 0 : hi) * 16 + (lo < 0 ? 0 : lo));
+        rgb[c] = (hi < 0 ? 0 : hi) * 16 + (lo < 0 ? 0 : lo);
       }
-      var d6 = s.charAt(6), d7 = s.charAt(7);
-      var level = (d6 >= '0' && d6 <= '9' ? +d6 : 0) * 10 + (d7 >= '0' && d7 <= '9' ? +d7 : 0);
+      var d6 = s.charCodeAt(6), d7 = s.charCodeAt(7);
+      var level = (d6 >= 48 && d6 <= 57 ? d6 - 48 : 0) * 10 + (d7 >= 48 && d7 <= 57 ? d7 - 48 : 0);
       lab_text(st, rgb[0], rgb[1], rgb[2], level, lab_copy(s, p[0] + 1, p[1] - p[0] - 1, 20),
                lab_copy(s, p[1] + 1, p[2] - p[1] - 1, 10), lab_copy(s, p[2] + 1, n - p[2] - 1, 20));
       return;
     }
     if (letter === 'e') {
-      var ev = { key: [], val: [], nkv: 0 };
+      var ev = lab_kvnew();
       i = 0;
       while (i < n && s.charAt(i) !== ',') i++;
-      lab_kv(s, i, n, ev, false);
+      lab_kv(s, i, n, ev, 0);
       if (n >= 4 && s.substr(0, 4) === 'drop' && (n === 4 || s.charAt(4) === ',')) {
-        st.burst = idiv(lab_num(ev, 'n', 0), 1000);
+        st.burst = lab_idiv(lab_num(ev, 'n', 0), 1000);
         st.burstRate = lab_num(ev, 'r', 0);
         st.burstAt = now;
         if (st.burstRate <= 0) st.burst = 0;
@@ -168,10 +180,10 @@
     if (letter !== 'g' || n < 1) return;
     var was = st.kind;
     st.dirty = 1;
-    if (s.charAt(0) === '0') { st.kind = ''; st.nkv = 0; st.ntext = 0; st.fx = ''; return; }
+    if (s.charAt(0) === '0') { st.kind = ''; st.kv.nkv = 0; st.ntext = 0; st.fx = ''; return; }
     st.kind = s.charAt(0);
-    st.nkv = 0; st.ntext = 0;
-    i = lab_kv(s, 1, n, st, true);
+    st.kv.nkv = 0; st.ntext = 0;
+    i = lab_kv(s, 1, n, st.kv, 1);
     while (i < n && s.charAt(i) !== '|') i++;
     while (i < n && s.charAt(i) === '|' && st.ntext < 2) {
       var a = ++i;
@@ -179,8 +191,8 @@
       st.text[st.ntext] = lab_copy(s, a, i - a, LAB_TEXT + 1);
       st.ntext++;
     }
-    k = lab_find(st, 'fx');
-    var fx = k < 0 ? '' : st.val[k];
+    k = lab_find(st.kv, 'fx');
+    var fx = k < 0 ? '' : st.kv.val[k];
     if (was !== st.kind || fx !== st.fx) { st.fx = lab_copy(fx, 0, fx.length, LAB_VLEN); st.fxAt = now; }
   }
   // The board's own tilt (whole degrees, the engine's acos(az/|a|), none below 0.05 g as there) and the
@@ -190,10 +202,10 @@
   // over windows of LAB_WIN samples, and the stillest of the last LAB_WINS windows is "at rest". It is
   // never taken below the quantisation of a 1 mg step (variance 1/12 mg^2). Everything is multiplied by
   // 12 to stay in integers: rest = 12 * sum = 12 * 2 * LAB_WIN * variance, floor 2 * LAB_WIN.
-  // C mirror: the products here need 64-bit integers (4000^2 * 384 > 2^31).
+  // C mirror: ss, wins and the products need 64 bits (4000^2 * 384 > 2^31).
   function lab_sense(st, ax, ay, az) {
     ax = lab_clamp(ax, -4000, 4000); ay = lab_clamp(ay, -4000, 4000); az = lab_clamp(az, -4000, 4000);
-    var a = [ax, ay, az], tilt = 0;
+    var a = [ax, ay, az], tilt = 0, i;
     if (ax * ax + ay * ay + az * az >= 2500) tilt = lab_angle(lab_isqrt(ax * ax + ay * ay), az);
     var gl = LAB_LONG_SIGN * a[LAB_LONG_AXIS];
     if (st.havePrev) {
@@ -209,7 +221,7 @@
     var side = st.side;
     if (st.nwins > 0) {
       var q = st.wins[0];
-      for (var i = 1; i < st.nwins; i++) if (st.wins[i] < q) q = st.wins[i];
+      for (i = 1; i < st.nwins; i++) if (st.wins[i] < q) q = st.wins[i];
       var rest = q * 12;
       if (rest < 2 * LAB_WIN) rest = 2 * LAB_WIN;
       if (gl * gl * 2 * LAB_WIN * 12 > 9 * rest) side = gl > 0 ? 1 : -1;
@@ -232,73 +244,75 @@
   function lab_draw_tilt(g, x, y, tilt) { g.text(x, y, 1, LAB_MEASURED, 'tilt ' + String(tilt) + ' deg'); }
 
   // The small beaker in the hand: drawn LAB_HANDH px high, pivoting about its pouring lip (top right corner
-  // when upright), its width from the aspect the page sends (ha = width / height of the engine's beaker).
-  // The big beaker stands to the right, under the lip. Layout only: no engine number lives here.
+  // when upright), its width from the aspect the page sends (ha = width / height of the engine's beaker),
+  // at most the screen's width. The big beaker stands to the right, under the lip. Layout only: no engine
+  // number lives here.
   var LAB_LIPX = 96, LAB_LIPY = 34, LAB_HANDH = 36, LAB_BX0 = 108, LAB_BX1 = 155, LAB_BTOP = 46, LAB_BBOT = 71;
-  function lab_pt(f, m, bx, by) {
+  function lab_pt(f, m, bx, by, out) {             // a point of the beaker's frame (1/16 px) on the screen
     var dx = bx - f.W16, dy = by - f.H16;
     var rx = lab_rdiv(dx * f.C + dy * f.S, 16384), ry = lab_rdiv(-dx * f.S + dy * f.C, 16384);
-    return [lab_mx(m, lab_rdiv(f.x0 * 16 + rx, 16)), lab_rdiv(f.y0 * 16 - ry, 16)];
+    out[0] = lab_mx(m, lab_rdiv(f.x0 * 16 + rx, 16)); out[1] = lab_rdiv(f.y0 * 16 - ry, 16);
   }
+  function lab_push(poly, x, y) { poly.x[poly.n] = x; poly.y[poly.n] = y; poly.n++; }   // at most 5
   function lab_draw_fx(st, g, m, now, bl, bc) {
     var age = (now - st.fxAt) >>> 0, top = LAB_BBOT - bl, i, h, hot, o, x;
-    if (lab_is(st, 'fx', 'fizz') || lab_is(st, 'fx', 'explode')) {
-      var nb = lab_is(st, 'fx', 'explode') ? 10 : age < 6000 ? 8 : 3;
+    if (lab_is(st.kv, 'fx', 'fizz') || lab_is(st.kv, 'fx', 'explode')) {
+      var nb = lab_is(st.kv, 'fx', 'explode') ? 10 : age < 6000 ? 8 : 3;
       if (bl >= 3) {
         for (i = 0; i < nb; i++) {
           h = lab_hash(i + 1);
           var period = 900 + (h >>> 8) % 600, ph = ((age + (h >>> 4)) >>> 0) % period;
-          var y = LAB_BBOT - 2 - Math.floor(ph * (bl - 2) / period);
+          var y = LAB_BBOT - 2 - lab_fdiv(ph * (bl - 2), period);
           g.ring(lab_mx(m, LAB_BX0 + 3 + h % 42), y, 1, LAB_WHITE);
         }
       }
       st.anim = 1;
     }
-    if (lab_is(st, 'fx', 'explode')) {
+    if (lab_is(st.kv, 'fx', 'explode')) {
       if (age < 1200) {
-        var r = 2 + Math.floor(age / 100);
+        var r = 2 + lab_fdiv(age, 100);
         g.disc(lab_mx(m, (LAB_BX0 + LAB_BX1) >> 1), LAB_BTOP - 6, r, 0xFC60);
         g.disc(lab_mx(m, (LAB_BX0 + LAB_BX1) >> 1), LAB_BTOP - 6, r >> 1, LAB_WHITE);
       } else if (age < 4200) {
         for (i = 0; i < 6; i++) {
           h = lab_hash(i + 7);
-          var rise = Math.floor((age - 1200) / 100);
+          var rise = lab_fdiv(age - 1200, 100);
           g.disc(lab_mx(m, LAB_BX0 + 6 + h % 36), LAB_BTOP - 4 - rise - (h >>> 8) % 6, 2, 0x8452);
         }
       }
-    } else if (lab_is(st, 'fx', 'precipitate')) {
+    } else if (lab_is(st.kv, 'fx', 'precipitate')) {
       var k = age < 4000 ? age : 4000;
       for (i = 0; i < 14 && bl > 1; i++) {
         h = lab_hash(i + 3);
-        var y0 = top + (h >>> 8) % bl, yy = y0 + Math.floor((LAB_BBOT - 1 - y0) * k / 4000);
+        var y0 = top + (h >>> 8) % bl, yy = y0 + lab_fdiv((LAB_BBOT - 1 - y0) * k, 4000);
         lab_mfill(g, m, LAB_BX0 + 2 + h % 44, yy, 1, 1, lab_rgb565(bc < 0 ? 0xFFFFFF : bc));
       }
       if (age < 4000) st.anim = 1;
-    } else if (lab_is(st, 'fx', 'flash')) {
+    } else if (lab_is(st.kv, 'fx', 'flash')) {
       if (age < 500) {
         lab_mline(g, m, LAB_BX0 - 2, LAB_BTOP - 2, LAB_BX1 + 2, LAB_BTOP - 2, LAB_WHITE);
         lab_mline(g, m, LAB_BX0 - 2, LAB_BTOP - 2, LAB_BX0 - 2, LAB_BBOT, LAB_WHITE);
         lab_mline(g, m, LAB_BX1 + 2, LAB_BTOP - 2, LAB_BX1 + 2, LAB_BBOT, LAB_WHITE);
         st.anim = 1;
       }
-    } else if (lab_is(st, 'fx', 'heat') || lab_is(st, 'fx', 'cool')) {
-      hot = lab_is(st, 'fx', 'heat');
+    } else if (lab_is(st.kv, 'fx', 'heat') || lab_is(st.kv, 'fx', 'cool')) {
+      hot = lab_is(st.kv, 'fx', 'heat');
       for (i = 0; i < 3; i++) {
-        o = (Math.floor(age / 150) + i) % 4; x = LAB_BX0 + 10 + i * 14;
+        o = (lab_fdiv(age, 150) + i) % 4; x = LAB_BX0 + 10 + i * 14;
         if (hot) lab_mline(g, m, x, LAB_BTOP - 3 - o, x + 3, LAB_BTOP - 6 - o, 0xF986);
         else if (bl >= 4) g.ring(lab_mx(m, x), top + 2 + o % 2, 1, 0x341F);
       }
       st.anim = 1;
-    } else if (lab_is(st, 'fx', 'smoke')) {
+    } else if (lab_is(st.kv, 'fx', 'smoke')) {
       if (age < 4000) {
         for (i = 0; i < 5; i++) {
           h = lab_hash(i + 11);
-          g.disc(lab_mx(m, LAB_BX0 + 6 + h % 36), LAB_BTOP - 4 - Math.floor(age / 120) % 20, 2, 0x8452);
+          g.disc(lab_mx(m, LAB_BX0 + 6 + h % 36), LAB_BTOP - 4 - lab_fdiv(age, 120) % 20, 2, 0x8452);
         }
         st.anim = 1;
       }
-    } else if (lab_is(st, 'fx', 'glow')) {
-      if (Math.floor(age / 400) % 2 === 0 && bl > 0) lab_mline(g, m, LAB_BX0 + 1, top, LAB_BX1 - 1, top, lab_rgb565(bc < 0 ? 0xFFFFFF : bc));
+    } else if (lab_is(st.kv, 'fx', 'glow')) {
+      if (lab_fdiv(age, 400) % 2 === 0 && bl > 0) lab_mline(g, m, LAB_BX0 + 1, top, LAB_BX1 - 1, top, lab_rgb565(bc < 0 ? 0xFFFFFF : bc));
       st.anim = 1;
     }
   }
@@ -308,11 +322,11 @@
   // liquid is a right triangle of area LH * W. `head` is how far the surface stands above the lip, so
   // there is a stream exactly when the engine's rule says the surface is over the lip.
   function lab_draw_reagents(st, g, now) {
-    var m = st.side, th = st.tilt > 90 ? 90 : st.tilt, i, P, Q;
-    var W16 = lab_rdiv(LAB_HANDH * 16 * lab_num(st, 'ha', 0), 1000), W = W16 >> 4;
+    var m = st.side, th = st.tilt > 90 ? 90 : st.tilt, i, P = [0, 0], Q = [0, 0];
+    var W16 = lab_clamp(lab_rdiv(LAB_HANDH * 16 * lab_num(st.kv, 'ha', 0), 1000), 0, LAB_W * 16), W = W16 >> 4;
     var f = { x0: LAB_LIPX, y0: LAB_LIPY, S: lab_sin(th), C: lab_cos(th), W16: W16, H16: LAB_HANDH * 16 };
-    var bc = lab_col(st, 'bc');
-    var bl = lab_rdiv(lab_clamp(lab_num(st, 'bl', 0), 0, 1000) * (LAB_BBOT - LAB_BTOP - 1), 1000);
+    var bc = lab_col(st.kv, 'bc');
+    var bl = lab_rdiv(lab_clamp(lab_num(st.kv, 'bl', 0), 0, 1000) * (LAB_BBOT - LAB_BTOP - 1), 1000);
     lab_mline(g, m, LAB_BX0, LAB_BTOP, LAB_BX0, LAB_BBOT, LAB_GLASS);
     lab_mline(g, m, LAB_BX0, LAB_BBOT, LAB_BX1, LAB_BBOT, LAB_GLASS);
     lab_mline(g, m, LAB_BX1, LAB_BBOT, LAB_BX1, LAB_BTOP, LAB_GLASS);
@@ -322,61 +336,63 @@
     }
     lab_draw_fx(st, g, m, now, bl, bc);
     if (W < 4) return;
-    var A = lab_pt(f, m, 0, f.H16), B = lab_pt(f, m, 0, 0), C = lab_pt(f, m, f.W16, 0), D = lab_pt(f, m, f.W16, f.H16);
-    var l = lab_clamp(lab_num(st, 'hl', 0), 0, 1000), LH = Math.floor(l * f.H16 / 1000);
-    var px = [], py = [], s0x = 0, s0y = 0, s1x = 0, s1y = 0, head = 0;
+    var A = [0, 0], B = [0, 0], C = [0, 0], D = [0, 0];
+    lab_pt(f, m, 0, f.H16, A); lab_pt(f, m, 0, 0, B); lab_pt(f, m, f.W16, 0, C); lab_pt(f, m, f.W16, f.H16, D);
+    var l = lab_clamp(lab_num(st.kv, 'hl', 0), 0, 1000), LH = lab_fdiv(l * f.H16, 1000);
+    var poly = { x: [0, 0, 0, 0, 0], y: [0, 0, 0, 0, 0], n: 0 }, s0x = 0, s0y = 0, s1x = 0, s1y = 0, head = 0;
     if (l > 0) {
       if (f.C === 0) head = LH;
       else {
-        var half = Math.floor(f.W16 * f.S / (2 * f.C)), yL = LH - half, yR = LH + half;
+        var half = lab_fdiv(f.W16 * f.S, 2 * f.C), yL = LH - half, yR = LH + half;
         if (yL >= 0) {
-          px.push(0); py.push(0); px.push(f.W16); py.push(0);
+          lab_push(poly, 0, 0); lab_push(poly, f.W16, 0);
           s0x = 0; s0y = yL;
-          if (yR <= f.H16) { px.push(f.W16); py.push(yR); s1x = f.W16; s1y = yR; }
+          if (yR <= f.H16) { lab_push(poly, f.W16, yR); s1x = f.W16; s1y = yR; }
           else {
-            var xc = (f.W16 >> 1) + Math.floor((f.H16 - LH) * f.C / f.S);
-            px.push(f.W16); py.push(f.H16); px.push(xc); py.push(f.H16);
+            var xc = (f.W16 >> 1) + lab_fdiv((f.H16 - LH) * f.C, f.S);
+            lab_push(poly, f.W16, f.H16); lab_push(poly, xc, f.H16);
             s1x = xc; s1y = f.H16; head = yR - f.H16;
           }
-          px.push(0); py.push(yL);
+          lab_push(poly, 0, yL);
         } else {
-          // C mirror: 2 * LH * W16 * C reaches about 1.1e10: use 64-bit integers here.
-          var a = lab_isqrt(Math.floor(2 * LH * f.W16 * f.C / f.S));
+          // C mirror: 2 * LH * W16 * C reaches about 1.1e10: 64 bits.
+          var a = lab_isqrt(lab_fdiv(2 * LH * f.W16 * f.C, f.S));
           if (a > f.W16) a = f.W16;
-          var b = Math.floor(a * f.S / f.C);
-          px.push(f.W16 - a); py.push(0); px.push(f.W16); py.push(0);
+          var b = lab_fdiv(a * f.S, f.C);
+          lab_push(poly, f.W16 - a, 0); lab_push(poly, f.W16, 0);
           s0x = f.W16 - a; s0y = 0;
-          if (b <= f.H16) { px.push(f.W16); py.push(b); s1x = f.W16; s1y = b; }
+          if (b <= f.H16) { lab_push(poly, f.W16, b); s1x = f.W16; s1y = b; }
           else {
-            var xh = f.W16 - a + Math.floor(f.H16 * f.C / f.S);
-            px.push(f.W16); py.push(f.H16); px.push(xh); py.push(f.H16);
+            var xh = f.W16 - a + lab_fdiv(f.H16 * f.C, f.S);
+            lab_push(poly, f.W16, f.H16); lab_push(poly, xh, f.H16);
             s1x = xh; s1y = f.H16; head = b - f.H16;
           }
         }
       }
     }
-    var hc = lab_col(st, 'hc'), lumps = lab_is(st, 'hm', 'lumps');
+    var hc = lab_col(st.kv, 'hc'), lumps = lab_is(st.kv, 'hm', 'lumps');
     var liquid = hc < 0 ? 0 : lumps ? lab_rgb565(hc) : lab_tint(hc);
-    if (!lumps && px.length >= 3) {
-      var p0 = lab_pt(f, m, px[0], py[0]);
-      for (i = 1; i + 1 < px.length; i++) {
-        P = lab_pt(f, m, px[i], py[i]); Q = lab_pt(f, m, px[i + 1], py[i + 1]);
+    if (!lumps && poly.n >= 3) {
+      var p0 = [0, 0];
+      lab_pt(f, m, poly.x[0], poly.y[0], p0);
+      for (i = 1; i + 1 < poly.n; i++) {
+        lab_pt(f, m, poly.x[i], poly.y[i], P); lab_pt(f, m, poly.x[i + 1], poly.y[i + 1], Q);
         g.tri(p0[0], p0[1], P[0], P[1], Q[0], Q[1], liquid);
       }
-      P = lab_pt(f, m, s0x, s0y); Q = lab_pt(f, m, s1x, s1y);
+      lab_pt(f, m, s0x, s0y, P); lab_pt(f, m, s1x, s1y, Q);
       g.line(P[0], P[1], Q[0], Q[1], LAB_SHINE);
     }
     if (lumps) {
-      var nk = idiv(lab_num(st, 'hn', 0), 1000);
+      var nk = lab_idiv(lab_num(st.kv, 'hn', 0), 1000);
       for (i = 0; i < nk && i < 9; i++) {
-        P = lab_pt(f, m, f.W16 - 48 - (i % 3) * 80, 48 + Math.floor(i / 3) * 80);
+        lab_pt(f, m, f.W16 - 48 - (i % 3) * 80, 48 + lab_fdiv(i, 3) * 80, P);
         g.disc(P[0], P[1], 2, liquid);
       }
     }
-    var grains = lab_rdiv(lab_clamp(lab_num(st, 'hg', 0), 0, 1000) * 12, 1000), gc = lab_col(st, 'gc');
+    var grains = lab_rdiv(lab_clamp(lab_num(st.kv, 'hg', 0), 0, 1000) * 12, 1000), gc = lab_col(st.kv, 'gc');
     for (i = 0; i < grains && W > 4; i++) {
       var hh = lab_hash(i + 5);
-      P = lab_pt(f, m, 32 + hh % ((W - 4) * 16), 16 + (hh >>> 8) % 32);
+      lab_pt(f, m, 32 + hh % ((W - 4) * 16), 16 + (hh >>> 8) % 32, P);
       g.fill(P[0], P[1], 2, 2, gc < 0 ? LAB_WHITE : lab_rgb565(gc));
     }
     g.line(A[0], A[1], B[0], B[1], LAB_GLASS);
@@ -386,14 +402,14 @@
     // and the surface is over the lip. The sheet of liquid over a lip is 2/3 of the head deep (critical
     // depth over a broad-crested weir), drawn 1 to 3 px; its top edge is the highlight, so a colourless
     // stream shows as a highlight line as the colourless liquid does.
-    if (lab_num(st, 'sg', 0) > 0 && head > 0) {
+    if (lab_num(st.kv, 'sg', 0) > 0 && head > 0) {
       var tx = 120, ty = LAB_BBOT - 1 - bl, thick = lab_clamp(lab_rdiv(2 * head, 3 * 16), 1, 3);
       var lx = LAB_LIPX, ly = LAB_LIPY;
-      for (var k = 0; k < 8; k++) {
-        var xa = lx + idiv((tx - lx) * k, 8), ya = ly + idiv((ty - ly) * k * k, 64);
-        var xb = lx + idiv((tx - lx) * (k + 1), 8), yb = ly + idiv((ty - ly) * (k + 1) * (k + 1), 64);
+      for (var j = 0; j < 8; j++) {
+        var xa = lx + lab_idiv((tx - lx) * j, 8), ya = ly + lab_idiv((ty - ly) * j * j, 64);
+        var xb = lx + lab_idiv((tx - lx) * (j + 1), 8), yb = ly + lab_idiv((ty - ly) * (j + 1) * (j + 1), 64);
         lab_mline(g, m, xa, ya, xb, yb, LAB_SHINE);
-        for (var j = 1; j <= thick; j++) lab_mline(g, m, xa + j, ya, xb + j, yb, liquid);
+        for (var t = 1; t <= thick; t++) lab_mline(g, m, xa + t, ya, xb + t, yb, liquid);
       }
       st.anim = 1;
     }
@@ -404,33 +420,34 @@
   // the drawing's scale: the flask is drawn LAB_FLASK_PX high for a 250 mL narrow-neck conical flask's
   // 145 mm (ISO 1773). g = 9.807 m/s^2 (standard gravity).
   var LAB_TX = 77, LAB_TIP = 47, LAB_FNECK = 54, LAB_FBOT = 71, LAB_FLASK_PX = 23, LAB_FLASK_MM = 145, LAB_G_MM = 9807;
-  function lab_fall(t) {
+  function lab_fall(t) {                           // px fallen after t ms; C: 64 bits (about 2.3e13)
     if (t > 10000) return 1 << 20;
-    return Math.floor(LAB_G_MM * LAB_FLASK_PX * t * t / (2 * LAB_FLASK_MM * 1000000));
+    return lab_fdiv(LAB_G_MM * LAB_FLASK_PX * t * t, 2 * LAB_FLASK_MM * 1000000);
   }
-  function lab_fx_l(y) { return LAB_TX - 4 - idiv((y - LAB_FNECK) * 14, LAB_FBOT - LAB_FNECK); }
-  function lab_fx_r(y) { return LAB_TX + 4 + idiv((y - LAB_FNECK) * 14, LAB_FBOT - LAB_FNECK); }
+  function lab_fx_l(y) { return LAB_TX - 4 - lab_idiv((y - LAB_FNECK) * 14, LAB_FBOT - LAB_FNECK); }
+  function lab_fx_r(y) { return LAB_TX + 4 + lab_idiv((y - LAB_FNECK) * 14, LAB_FBOT - LAB_FNECK); }
   function lab_draw_titration(st, g, now) {
-    var tc = lab_col(st, 'tc'), bc = lab_col(st, 'bc'), cc = lab_col(st, 'cc'), i, y;
+    var tc = lab_col(st.kv, 'tc'), bc = lab_col(st.kv, 'bc'), cc = lab_col(st.kv, 'cc'), i, j, y;
     // A falling drop of clear titrant is seen by the light it catches: drawn in the highlight colour.
     var tcol = tc < 0 ? 0 : lab_tint(tc), drop = LAB_SHINE;
-    var bh = lab_rdiv(lab_clamp(lab_num(st, 'bu', 0), 0, 1000) * 29, 1000);
+    var bh = lab_rdiv(lab_clamp(lab_num(st.kv, 'bu', 0), 0, 1000) * 29, 1000);
     g.line(LAB_TX - 3, 10, LAB_TX - 3, 40, LAB_GLASS);
     g.line(LAB_TX + 3, 10, LAB_TX + 3, 40, LAB_GLASS);
     if (bh > 0) {
       g.fill(LAB_TX - 2, 40 - bh, 5, bh, tcol);
       g.line(LAB_TX - 2, 40 - bh, LAB_TX + 2, 40 - bh, LAB_SHINE);
     }
-    for (i = 0; i <= 5; i++) g.line(LAB_TX - 5, 11 + idiv(i * 28, 5), LAB_TX - 4, 11 + idiv(i * 28, 5), LAB_GLASS);
-    var ta = lab_num(st, 'ta', 0), tb = lab_num(st, 'tb', 1000);
+    for (i = 0; i <= 5; i++) g.line(LAB_TX - 5, 11 + lab_idiv(i * 28, 5), LAB_TX - 4, 11 + lab_idiv(i * 28, 5), LAB_GLASS);
+    var ta = lab_num(st.kv, 'ta', 0), tb = lab_num(st.kv, 'tb', 1000);
+    // C mirror: (tilt * 1000 - ta) * 1000 needs 64 bits.
     var k = tb > 0 ? lab_clamp(lab_fdiv((st.tilt * 1000 - ta) * 1000, tb), 0, 1000) : 0;
-    var ang = idiv(k * 90, 1000);
+    var ang = lab_idiv(k * 90, 1000);
     var hx = lab_rdiv(6 * lab_cos(ang), 16384), hy = lab_rdiv(6 * lab_sin(ang), 16384);
     g.fill(LAB_TX - 2, 41, 5, 3, LAB_GLASS);
     g.line(LAB_TX - hx, 42 + hy, LAB_TX + hx, 42 - hy, LAB_MEASURED);
     g.line(LAB_TX, 44, LAB_TX, LAB_TIP - 1, LAB_GLASS);
     lab_draw_tilt(g, 88, 38, st.tilt);
-    var lh = lab_rdiv(lab_clamp(lab_num(st, 'fl', 0), 0, 1000) * (LAB_FBOT - LAB_FNECK - 1), 1000);
+    var lh = lab_rdiv(lab_clamp(lab_num(st.kv, 'fl', 0), 0, 1000) * (LAB_FBOT - LAB_FNECK - 1), 1000);
     var top = LAB_FBOT - 1 - lh;
     if (lh > 0) {
       var c = bc < 0 ? 0 : lab_tint(bc);
@@ -438,18 +455,18 @@
       g.tri(xl, top, xr, top, br, LAB_FBOT - 1, c);
       g.tri(xl, top, br, LAB_FBOT - 1, bl, LAB_FBOT - 1, c);
       g.line(xl, top, xr, top, LAB_SHINE);
-      var cs = lab_clamp(lab_num(st, 'cs', 0), 0, 1000);
-      if (cs > 0 && lh >= 4 && cc >= 0) g.disc(LAB_TX, top + 2, 1 + idiv(cs * 3, 1000), lab_tint(cc));
+      var cs = lab_clamp(lab_num(st.kv, 'cs', 0), 0, 1000);
+      if (cs > 0 && lh >= 4 && cc >= 0) g.disc(LAB_TX, top + 2, 1 + lab_idiv(cs * 3, 1000), lab_tint(cc));
     }
     g.line(LAB_TX - 4, 48, LAB_TX - 4, LAB_FNECK, LAB_GLASS);
     g.line(LAB_TX + 4, 48, LAB_TX + 4, LAB_FNECK, LAB_GLASS);
     g.line(LAB_TX - 4, LAB_FNECK, lab_fx_l(LAB_FBOT), LAB_FBOT, LAB_GLASS);
     g.line(LAB_TX + 4, LAB_FNECK, lab_fx_r(LAB_FBOT), LAB_FBOT, LAB_GLASS);
     g.line(lab_fx_l(LAB_FBOT), LAB_FBOT, lab_fx_r(LAB_FBOT), LAB_FBOT, LAB_GLASS);
-    var dr = lab_num(st, 'dr', 0), fallPx = top - LAB_TIP;
-    if (lab_num(st, 'sw', 0) > 0) g.line(LAB_TX, LAB_TIP, LAB_TX, top, drop);
+    var dr = lab_num(st.kv, 'dr', 0), fallPx = top - LAB_TIP;
+    if (lab_num(st.kv, 'sw', 0) > 0) g.line(LAB_TX, LAB_TIP, LAB_TX, top, drop);
     else if (dr > 0 && fallPx > 0) {
-      var P = Math.floor(1000000 / dr);
+      var P = lab_fdiv(1000000, dr);             // ms between drops (dr is drops a second, in thousandths)
       if (P < 1) P = 1;
       var born = (now - now % P) >>> 0;
       for (i = 0; i < 16; i++) {
@@ -463,8 +480,9 @@
     }
     if (st.burst > 0 && fallPx > 0) {
       var left = 0;
-      for (var j = 0; j < st.burst; j++) {
-        var at = (st.burstAt + Math.floor(j * 1000000 / st.burstRate)) >>> 0;
+      for (j = 0; j < st.burst; j++) {
+        // C mirror: j * 1000000 needs 64 bits; the sum wraps as the 32-bit clock does.
+        var at = (st.burstAt + lab_fdiv(j * 1000000, st.burstRate)) >>> 0;
         if (((now - at) | 0) < 0) { left = 1; continue; }
         y = lab_fall((now - at) >>> 0);
         if (y >= fallPx) continue;
@@ -473,11 +491,11 @@
       }
       if (left) st.anim = 1;
     }
-    if (lab_num(st, 'en', 0) > 0) g.text(136, 10, 1, LAB_WHITE, 'END');
+    if (lab_num(st.kv, 'en', 0) > 0) g.text(136, 10, 1, LAB_WHITE, 'END');
   }
   function lab_draw_text(st, g) {
     g.rrect(4, 5, 26, 70, 3, LAB_WHITE);
-    var fill = idiv(st.dlevel * 66, 99);
+    var fill = lab_idiv(st.dlevel * 66, 99);
     if (fill > 0) g.fill(6, 73 - fill, 22, fill, st.dcol);
     g.text(36, 6, 1, LAB_WHITE, st.d1);
     if (st.d2.length <= 6) g.text(36, 26, 3, 0xFFE0, st.d2);
@@ -489,7 +507,7 @@
     st.anim = 0;
     g.fill(0, 0, LAB_W, LAB_H, 0);
     if (st.kind === 'V') {
-      if (lab_is(st, 'm', 't')) lab_draw_titration(st, g, now);
+      if (lab_is(st.kv, 'm', 't')) lab_draw_titration(st, g, now);
       else lab_draw_reagents(st, g, now);
       lab_draw_lines(st, g);
     } else {
@@ -685,7 +703,7 @@
     var steep = Math.abs(y1 - y0) > Math.abs(x1 - x0);
     if (steep) { t = x0; x0 = y0; y0 = t; t = x1; x1 = y1; y1 = t; }
     if (x0 > x1) { t = x0; x0 = x1; x1 = t; t = y0; y0 = y1; y1 = t; }
-    var dx = x1 - x0, dy = Math.abs(y1 - y0), err = idiv(dx, 2), ystep = y0 < y1 ? 1 : -1;
+    var dx = x1 - x0, dy = Math.abs(y1 - y0), err = lab_idiv(dx, 2), ystep = y0 < y1 ? 1 : -1;
     for (; x0 <= x1; x0++) {
       if (steep) this.pixel(y0, x0, c); else this.pixel(x0, y0, c);
       err -= dy;
@@ -707,14 +725,14 @@
     var dx01 = x1 - x0, dy01 = y1 - y0, dx02 = x2 - x0, dy02 = y2 - y0, dx12 = x2 - x1, dy12 = y2 - y1, sa = 0, sb = 0;
     last = y1 === y2 ? y1 : y1 - 1;
     for (y = y0; y <= last; y++) {
-      a = x0 + idiv(sa, dy01); b = x0 + idiv(sb, dy02);
+      a = x0 + lab_idiv(sa, dy01); b = x0 + lab_idiv(sb, dy02);
       sa += dx01; sb += dx02;
       if (a > b) { t = a; a = b; b = t; }
       this.hline(a, y, b - a + 1, c);
     }
     sa = dx12 * (y - y1); sb = dx02 * (y - y0);
     for (; y <= y2; y++) {
-      a = x1 + idiv(sa, dy12); b = x0 + idiv(sb, dy02);
+      a = x1 + lab_idiv(sa, dy12); b = x0 + lab_idiv(sb, dy02);
       sa += dx12; sb += dx02;
       if (a > b) { t = a; a = b; b = t; }
       this.hline(a, y, b - a + 1, c);
@@ -753,7 +771,7 @@
     }
   };
   Raster.prototype.rrect = function (x, y, w, h, r, c) {
-    var mr = idiv(w < h ? w : h, 2);
+    var mr = lab_idiv(w < h ? w : h, 2);
     if (r > mr) r = mr;
     this.hline(x + r, y, w - 2 * r, c); this.hline(x + r, y + h - 1, w - 2 * r, c);
     this.vline(x, y + r, h - 2 * r, c); this.vline(x + w - 1, y + r, h - 2 * r, c);

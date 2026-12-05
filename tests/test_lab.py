@@ -10,6 +10,7 @@ import json
 import math
 import re
 import shutil
+import subprocess
 import sys
 import tempfile
 from pathlib import Path
@@ -642,6 +643,238 @@ def test_board_screen_tips_to_the_side_gravity_shows_beyond_the_scatter_at_rest(
     assert _shot(c, g, samples=still + [[0, -5, 1000]])[2] == 1          # within the scatter: the side is held
     assert _shot(c, g, samples=still + [[0, -60, 1000]])[2] == -1        # beyond it: it tips the other way
     assert _shot(c, g, samples=still + [[0, -60, 1000], [0, 0, 1000]])[2] == -1   # and stays there when flat
+
+
+# ---- the board draws what the page's copy draws (D8) ----
+# The drawer is written twice: plain C between `// lab_draw begin` and `// lab_draw end` in
+# firmware/project.yaml (the board), and web/boardscreen.js (the page's copy). Both are fed the same
+# script, one command a line, and print the display list of every frame:
+#   T <letter> <now> <payload>   a token as the fx line carries it (g picture, e event, d text)
+#   S <ax> <ay> <az>             one accelerometer sample, in mg
+#   F <now>                      draw a frame at board time now (ms, unsigned 32-bit)
+PARITY_JS = """
+function parityRun(script) {
+  var B = LabBoardScreen, st = B.newState(), out = [];
+  script.split('\\n').forEach(function (ln) {
+    if (ln.charAt(0) === 'T') {
+      var rest = ln.slice(4), sp = rest.indexOf(' ');
+      B.take(st, ln.charAt(2), sp < 0 ? '' : rest.slice(sp + 1), (+rest.slice(0, sp < 0 ? rest.length : sp)) >>> 0);
+    } else if (ln.charAt(0) === 'S') {
+      var a = ln.split(' ');
+      B.sense(st, +a[1], +a[2], +a[3]);
+    } else if (ln.charAt(0) === 'F') {
+      var rec = new B.Recorder();
+      out.push('frame ' + st.dirty);
+      B.frame(st, (+ln.slice(2)) >>> 0, rec);
+      rec.ops.forEach(function (op) { out.push(op.join(' ')); });
+      out.push('after anim=' + st.anim + ' tilt=' + st.tilt + ' side=' + st.side);
+    }
+  });
+  return out.join('\\n');
+}
+"""
+
+# The recording LabGfx and the same script reader in C. Each token is handed over as the board's fx
+# parser hands it: a pointer into the line and a length, with more of the line after it.
+PARITY_C = r"""
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+%s
+static void rec_fill(LabGfx *g, int x, int y, int w, int h, uint16_t c) { (void)g; printf("fill %%d %%d %%d %%d %%d\n", x, y, w, h, c); }
+static void rec_line(LabGfx *g, int x0, int y0, int x1, int y1, uint16_t c) { (void)g; printf("line %%d %%d %%d %%d %%d\n", x0, y0, x1, y1, c); }
+static void rec_tri(LabGfx *g, int x0, int y0, int x1, int y1, int x2, int y2, uint16_t c) {
+  (void)g; printf("tri %%d %%d %%d %%d %%d %%d %%d\n", x0, y0, x1, y1, x2, y2, c);
+}
+static void rec_disc(LabGfx *g, int x, int y, int r, uint16_t c) { (void)g; printf("disc %%d %%d %%d %%d\n", x, y, r, c); }
+static void rec_ring(LabGfx *g, int x, int y, int r, uint16_t c) { (void)g; printf("ring %%d %%d %%d %%d\n", x, y, r, c); }
+static void rec_rrect(LabGfx *g, int x, int y, int w, int h, int r, uint16_t c) { (void)g; printf("rrect %%d %%d %%d %%d %%d %%d\n", x, y, w, h, r, c); }
+static void rec_text(LabGfx *g, int x, int y, int size, uint16_t c, const char *s) { (void)g; printf("text %%d %%d %%d %%d %%s\n", x, y, size, c, s); }
+static char line[8192], tok[8300];
+int main(void) {
+  LabGfx g = {rec_fill, rec_line, rec_tri, rec_disc, rec_ring, rec_rrect, rec_text};
+  LabState st;
+  int first = 1;
+  lab_new(&st);
+  while (fgets(line, sizeof line, stdin)) {
+    size_t n = strlen(line);
+    if (n && line[n - 1] == '\n') line[--n] = 0;
+    if (line[0] == 'T' && n >= 4) {
+      char *end;
+      uint32_t now = (uint32_t)strtoul(line + 4, &end, 10);
+      const char *p = *end == ' ' ? end + 1 : end;
+      int len = (int)strlen(p);
+      memcpy(tok, p, len);
+      memcpy(tok + len, ";Zx,q=9|uMORE", 14);
+      lab_take(&st, line[2], tok, len, now);
+    } else if (line[0] == 'S') {
+      int ax, ay, az;
+      if (sscanf(line + 1, "%%d %%d %%d", &ax, &ay, &az) == 3) lab_sense(&st, ax, ay, az);
+    } else if (line[0] == 'F') {
+      uint32_t now = (uint32_t)strtoul(line + 2, NULL, 10);
+      printf("%%sframe %%d\n", first ? "" : "\n", st.dirty);
+      first = 0;
+      lab_frame(&st, now, &g);
+      printf("after anim=%%d tilt=%%d side=%%d", st.anim, st.tilt, st.side);
+    }
+  }
+  return 0;
+}
+"""
+
+
+class Skip(Exception):
+    """A test that could not run here, with the reason (the runner below names it)."""
+
+
+def _skip(reason: str):
+    if "pytest" in sys.modules:
+        sys.modules["pytest"].skip(reason)
+    raise Skip(reason)
+
+
+def _c_drawer() -> str:
+    """The C drawer as the board compiles it: the lab_draw block of firmware/project.yaml."""
+    text = (LAB / "firmware" / "project.yaml").read_text()
+    m = re.search(r"^[ \t]*// lab_draw begin\n(.*?)^[ \t]*// lab_draw end", text, re.S | re.M)
+    assert m, "firmware/project.yaml has no // lab_draw begin ... // lab_draw end block"
+    return m.group(1)
+
+
+def _c_parity_runner(drawer: str) -> Path:
+    """Compiles the drawer with the recording LabGfx; returns the program."""
+    gpp = shutil.which("g++")
+    if not gpp:
+        _skip("g++ not found")
+    out = Path(tempfile.mkdtemp(prefix="lab_parity_"))
+    (out / "parity.cpp").write_text(PARITY_C % drawer)
+    r = subprocess.run([gpp, "-std=c++11", "-O1", "-Wall", "-Wextra", "-Werror", "-o", str(out / "parity"), str(out / "parity.cpp")],
+                       capture_output=True, text=True)
+    assert r.returncode == 0, "the lab_draw block does not compile:\n" + r.stderr[-3000:]
+    return out / "parity"
+
+
+def _tilted(deg: float, side: int = 1, wobble: int = 0) -> str:
+    """One accelerometer sample with the board tipped by deg along the screen's long axis, to `side`."""
+    a = math.radians(deg)
+    return "S 0 %d %d" % (side * round(1000 * math.sin(a)) + wobble, round(1000 * math.cos(a)))
+
+
+def _at_rest(n: int, deg: float = 0, side: int = 1) -> list:
+    return [_tilted(deg, side, (-2, 2)[i % 2]) for i in range(n)]       # +-2 mg of scatter
+
+
+REAGENT_PIC = "gV,m=r,ha=0.714,hl=%s,hc=%s,hm=%s,sg=%d,bc=cee7ff,bl=%s,fx=%s|u%s"
+TITRATION_PIC = ("gV,m=t,tc=52616b,bc=%s,cc=ff2c94,cs=%s,fl=0.375,bu=%s,ta=20,tb=60,dr=%s,sw=%d,en=%d"
+                 "|s2.00 mL  pH 1.1|uyour tilt turns the tap")
+WRAP = 2 ** 32
+
+
+def _parity_fixtures() -> dict:
+    """Scripts for both drawers: tokens as the page sends them, accelerometer samples and the board's clock."""
+    def T(now, token):                                                 # a whole token: its letter, then the rest
+        return "T %s %d %s" % (token[0], now % WRAP, token[1:])
+
+    def F(now):
+        return "F %d" % (now % WRAP)
+    fx = {}
+    fx["text screen"] = [T(0, "dff2d9540|Hands-on Lab|Ready|Pick an experiment"), *_at_rest(3), F(10),
+                         T(20, "d00ff0063|A title longer than twenty letters|Long big line|a note"), F(30),
+                         T(40, "dzz12x9|a|b"), T(41, "d12"), T(42, "d123456789|||"), F(50)]
+    fx["flat board: no stream"] = [T(0, REAGENT_PIC % (0.9, "ff2d95", "liquid", 1, 0.3, "none", "Sodium hydroxide")),
+                                   *_at_rest(20), F(1000)]
+    pour = [T(0, REAGENT_PIC % (0.727, "e7f3ff", "liquid", 1, 0.167, "none", "Hydrochloric acid")), *_at_rest(40)]
+    for deg in (20, 37, 38, 45, 60, 75, 90, 100, 150, 180):
+        pour += [_tilted(deg), F(1000 + deg)]
+    pour += [_tilted(60, -1), F(2000), _tilted(60, -1), _tilted(0), F(2100)]       # past the scatter: the other side
+    fx["tilted: pouring"] = pour
+    low = [T(0, REAGENT_PIC % (0.2, "2962ff", "liquid", 1, 0.5, "none", "Copper sulfate")), *_at_rest(20)]
+    for deg in (10, 30, 50, 63, 70, 85, 89):                           # the surface meets the base
+        low += [_tilted(deg), F(500 + deg), _tilted(deg, -1), F(600 + deg)]
+    fx["tilted: nearly empty"] = low
+    effects = [*_at_rest(20, 30)]
+    t0 = WRAP - 2500                                                   # the clock wraps during the effects
+    for k, name in enumerate(("fizz", "explode", "precipitate", "flash", "heat", "cool", "smoke", "glow", "none")):
+        at = t0 + k * 10000
+        effects.append(T(at, REAGENT_PIC % (0.5, "ff2d95", "liquid", 0, 0.5, name, "Mix")))
+        for age in (0, 150, 499, 500, 1199, 1200, 2500, 3999, 4000, 4199, 4200, 5999, 6000, 9000):
+            effects.append(F(at + age))
+    fx["effects over time"] = effects
+    solids = [*_at_rest(20, 50, -1),
+              T(0, "gV,m=r,ha=0.714,hl=0.727,hc=adb6bd,hm=lumps,hn=6,sg=1,bc=deefff,bl=0.167,fx=none|uZinc"), F(10),
+              T(20, "gV,m=r,ha=0.714,hl=0.727,hc=b5bade,hm=powder,hg=1,gc=5a186b,sg=0,bc=cee7ff,bl=0.167,fx=none"
+                         "|uPotassium permanganate"), F(30),
+              T(40, "gV,m=r,ha=0.714,hl=0.727,hc=ada2d6,hm=powder,hg=0.4,sg=0,bc=cee7ff,bl=0,fx=none"), F(50),
+              T(60, "gV,m=r,hl=0.5,hc=ff2d95,hm=liquid,sg=1,bc=cee7ff,bl=0.3,fx=glow|uno width"), F(70),
+              T(80, "gV,m=r,ha=999999999999,hl=0.5,hc=ff2d95,sg=1|uvery wide"), F(90)]
+    fx["lumps, grains, no width, huge width"] = solids
+    ti = [*_at_rest(20, 30)]
+    for k, (dr, sw, en) in enumerate((("0.97", 0, 0), ("6", 0, 0), ("30", 0, 0), ("0", 1, 0), ("0", 0, 1))):
+        ti.append(T(k * 5000, TITRATION_PIC % ("52616b", 1, 0.966, dr, sw, en)))
+        ti += [F(k * 5000 + ms) for ms in (0, 33, 97, 140, 333, 1000, 1031, 2222)]
+    for deg in (0, 10, 20, 40, 60, 80, 120):                           # the tap follows the tilt
+        ti += [_tilted(deg), F(30000 + deg)]
+    ti.append(T(31000, "gV,m=t,bc=ff2c94,cs=0.667,fl=1,bu=0,ta=20,tb=0,dr=0.435|uno colours, tb 0"))
+    ti.append(F(31010))
+    fx["titration"] = ti
+    wrap = WRAP - 300
+    burst = [*_at_rest(20, 30), T(wrap - 100, TITRATION_PIC % ("ff2c94", 0, 0.5, "6", 0, 0)),
+             T(wrap, "edrop,n=20,r=32.759")]
+    burst += [F(wrap + ms) for ms in (0, 10, 31, 100, 299, 300, 301, 450, 700, 1000)]
+    burst += [T(2000, "edrop,n=3"), F(2010), T(2100, "edrop,n=-3,r=5"), F(2110), T(2200, "edropx,n=3,r=5"),
+              F(2210), T(2300, "edrop"), F(2310), T(2400, "efoo,n=3,r=5"), F(2410),
+              T(2500, "edrop,n=2.9,r=0.5"), *[F(2500 + ms) for ms in (0, 1000, 1999, 2000, 2400)]]
+    fx["drop events across the clock's wrap"] = burst
+    many = ",".join("k%s=%d" % (chr(97 + i), i) for i in range(30))
+    fx["picture off, malformed tokens"] = [
+        T(0, "dff2d9540|Title|Big|Note"), *_at_rest(5, 40),
+        T(10, REAGENT_PIC % (0.6, "ff2d95", "liquid", 1, 0.3, "none", "A")), F(20),
+        T(30, "g0"), F(40),
+        T(50, "gV,ha,=3,abc=1234567890123456,hl=abc,bl=-5,bc=zzzzzz,sg=1.5.5|uToo long a line of text for the screen|s2nd|3rd"),
+        F(60), T(70, "gV," + many + ",hl=0.5|uthirty keys"), F(80),
+        T(90, "gV,ha=0.714,hl=0.5555555555555,hc=12345,sg=-1,bl=0.9999|"), F(100),
+        T(110, "gF,m=pair|cnot drawn yet"), F(120), T(130, "g"), F(140), T(150, "gV"), F(160),
+        T(170, "xV,hl=1"), F(180)]
+    return fx
+
+
+def _parity_lists(drawer: str) -> tuple:
+    """Every fixture's display lists from the C drawer and from the JS drawer."""
+    prog = _c_parity_runner(drawer)
+    js = quickjs.Context()
+    js.eval((LAB / "web" / "boardscreen.js").read_text())
+    js.eval(PARITY_JS)
+    c_out, js_out = {}, {}
+    for name, lines in _parity_fixtures().items():
+        script = "\n".join(lines)
+        c_out[name] = subprocess.run([str(prog)], input=script + "\n", capture_output=True, text=True, check=True).stdout
+        js_out[name] = js.eval("parityRun")(script)
+    return c_out, js_out
+
+
+def _first_difference(a: str, b: str) -> str:
+    la, lb = a.split("\n"), b.split("\n")
+    for i in range(max(len(la), len(lb))):
+        x, y = (la[i] if i < len(la) else "<none>"), (lb[i] if i < len(lb) else "<none>")
+        if x != y:
+            return "line %d: C %r, JS %r" % (i + 1, x, y)
+    return ""
+
+
+def test_board_and_page_draw_the_same_screen_operation_for_operation():
+    c_out, js_out = _parity_lists(_c_drawer())
+    for name in c_out:
+        assert c_out[name] == js_out[name], "%s: %s" % (name, _first_difference(c_out[name], js_out[name]))
+    # The fixtures do reach what they are named for: a stream (its first segment leaves the lip, in the
+    # highlight colour) on the tipped board only, and drops on the titration's clock.
+    shine, lip = 0xE75E, ("96 34", "63 34")
+
+    def streams(out):
+        return any(ln.startswith("line " + p + " ") and ln.endswith(" %d" % shine) for ln in out.split("\n") for p in lip)
+    assert not streams(c_out["flat board: no stream"]) and streams(c_out["tilted: pouring"])
+    assert "side=-1" in c_out["tilted: pouring"] and "side=1" in c_out["tilted: pouring"]
+    assert c_out["titration"].count("fill 77 ") > 20 and "anim=1" in c_out["drop events across the clock's wrap"]
 
 
 def test_lens_with_a_screen_is_sharp_in_exactly_two_places():
