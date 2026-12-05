@@ -790,7 +790,7 @@
       U.line(g, x + 7, y + 7, x + w - 7, y + w - 7, DIM, 2);
       U.line(g, x + w - 7, y + 7, x + 7, y + w - 7, DIM, 2);
     }
-    U.text(g, 'WHAT THE SENSOR SEES: 8 x 8 ZONES', x0, 24, 12, DIM, 'left', true);
+    U.text(g, 'WHAT THE SENSOR SEES', x0, 24, 12, DIM, 'left', true);
     if (s.sim) U.text(g, 'SIMULATED', x0 + 8 * CELL, 24, 12, ACCENT, 'right', true);
     for (i = 0; i < 64; i++) {
       var x = x0 + (i % 8) * CELL, y = y0 + Math.floor(i / 8) * CELL, d = Z ? Z[i] : null;
@@ -833,13 +833,13 @@
            lx + 30, 331, 12, INK);
 
     // what the readouts say, large
-    var rx = 590;
-    U.text(g, 'Nearest zone', rx, 70, 13, DIM, 'left', true);
-    U.text(g, !Z ? '--' : lo != null ? Math.round(lo) + ' mm' : 'none', rx, 96, 24, ACCENT, 'left', true);
-    U.text(g, 'In front of the wall', rx, 140, 13, DIM, 'left', true);
-    U.text(g, Z ? (s.near || []).length + ' zones' : '--', rx, 166, 24, INK, 'left', true);
-    U.text(g, 'No reading', rx, 210, 13, DIM, 'left', true);
-    U.text(g, Z ? s.none + ' zones' : '--', rx, 236, 24, INK, 'left', true);
+    var rx = W - 16;                                   // right-aligned: the labels fit whatever their length
+    U.text(g, 'Nearest zone', rx, 70, 13, DIM, 'right', true);
+    U.text(g, !Z ? '--' : lo != null ? Math.round(lo) + ' mm' : 'none', rx, 96, 24, ACCENT, 'right', true);
+    U.text(g, 'In front of the wall', rx, 140, 13, DIM, 'right', true);
+    U.text(g, Z ? (s.near || []).length + ' zones' : '--', rx, 166, 24, INK, 'right', true);
+    U.text(g, 'No reading', rx, 210, 13, DIM, 'right', true);
+    U.text(g, Z ? s.none + ' zones' : '--', rx, 236, 24, INK, 'right', true);
 
     U.hint(g, W, H, !Z ? 'No picture from the board yet. If none comes, its firmware is older than this page: atech upload firmware' :
       s.sim ? 'Simulated: the Distance slider moves the wall, the two Tilt sliders move a ball in front of it' :
