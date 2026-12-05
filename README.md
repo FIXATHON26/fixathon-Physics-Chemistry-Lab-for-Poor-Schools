@@ -25,7 +25,7 @@ The board answers in the hand: it lights up, buzzes, beeps, and its small screen
 shows what you are holding and the reading. One board and one laptop serve a group;
 the children take turns, and the rest of the class watches the drawing.
 
-43 experiments are built in (37 physics, 6 chemistry). Each one opens with what to do,
+49 experiments are built in (37 physics, 12 chemistry). Each one opens with what to do,
 what to look for, the science behind it and questions to think about.
 
 ### Start here: three experiments a blackboard cannot show
@@ -80,7 +80,7 @@ Everything else works offline from the built-in list.
 | shakes, tilts to pour | Motion sensor | Dissolving crystals and pouring reagents in every chemistry experiment |
 | claps, sings, blows | The laptop's microphone | Pitch and loudness, blowing out the flame |
 | turns | Knob | States of matter, resonance, beats, waves, electromagnet, lever, Newton's second law |
-| presses | 2 buttons and the knob press | Reagents, flame test, hydrogen pop test, circuits, colour mixing, reaction time, lightning and thunder, specific heat |
+| presses | 2 buttons and the knob press | Reagents, flame test, hydrogen pop test, limewater test, glowing splint, thermometer, circuits, colour mixing, reaction time, lightning and thunder, specific heat |
 
 What comes back to the student, on the board: a 3 × 3 light grid, a motor that makes it
 buzz in the hand, tones, and a small screen. On the laptop: a drawing of the whole
@@ -170,7 +170,29 @@ Press a button to fill the small beaker with that reagent (its light grid shows 
 liquid, the screen shows its name). Crystals such as potassium permanganate have to
 be dissolved first: shake the board. Then tilt the board past about 30° to pour into
 the big beaker, where the reaction happens. Shake hard with an empty hand to wash the
-big beaker out.
+big beaker out. A match, a glowing splint, a thermometer or a limewater test is used at
+once, with a press.
+
+The chemistry experiments (in brackets: what button 1, button 2 and the knob press pick up):
+
+- Flame test (sodium chloride, copper sulfate, potassium chloride).
+- Acid-base titration: the board is the burette, tip it to add drop by drop.
+- Acids, bases and an indicator (hydrochloric acid, sodium hydroxide, phenolphthalein).
+- Making hydrogen and the pop test (zinc, dilute sulfuric acid, a match).
+- Potassium permanganate: purple, then gone (permanganate, dilute sulfuric acid, hydrogen peroxide).
+- Carbon dioxide and limewater (marble chips, dilute hydrochloric acid, the gas led into
+  limewater): fizzing, then milky limewater.
+- Copper sulfate and sodium hydroxide (copper sulfate crystals, sodium hydroxide, dilute
+  sulfuric acid): a pale blue precipitate of copper(II) hydroxide that acid dissolves again.
+- Hydrogen peroxide and a catalyst (hydrogen peroxide, manganese(IV) oxide, a glowing
+  splint): oxygen fizzes off and relights the splint; the catalyst is not used up.
+- Starch and iodine (starch solution, iodine solution, a vitamin C tablet): blue-black,
+  then colourless again.
+- Red cabbage indicator (cabbage juice, vinegar, baking soda solution): purple, red-pink
+  in acid, blue-green in base, all from the kitchen.
+- Baking soda and vinegar (baking soda, vinegar, a thermometer): fizzing carbon dioxide,
+  and the mixture gets colder (endothermic).
+- The three states of water: the knob turns up the heat.
 
 ### Two boards as two magnets
 
@@ -282,7 +304,7 @@ credentials at hand:
 |---|---|
 | [server.py](server.py) | The page, the catalogue, the Make panel's designs, and the Claude planner |
 | [catalog.py](catalog.py) | Every effect and its parameters: the one source of truth |
-| [presets.py](presets.py) | The 43 built-in experiments |
+| [presets.py](presets.py) | The 49 built-in experiments |
 | [web/engine.js](web/engine.js) | The effects: inputs in, one output frame out |
 | [web/scenes.js](web/scenes.js), `web/scenes-*.js` | The drawing of each experiment on the page |
 | [tools/preview.py](tools/preview.py) | Renders any experiment's drawing to a PNG, without a browser |

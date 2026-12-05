@@ -193,7 +193,7 @@
       text(g, r.name, 76, by + 16, 15, INK, 'left', true);
       text(g, KEY[r.button] || '', 76, by + 38, 13, held ? ACCENT : DIM);
       text(g, r.form === 'powder' ? 'crystals: shake to dissolve' : r.form === 'lumps' ? 'solid pieces' :
-             r.form === 'flame' ? 'press to light' : 'liquid', 76, by + 56, 12, DIM);
+             r.form === 'flame' ? 'press to use' : 'liquid', 76, by + 56, 12, DIM);
     }
 
     // the big beaker

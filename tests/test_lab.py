@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import math
 import re
 import shutil
 import sys
@@ -194,6 +195,92 @@ def test_reagents_pick_shake_and_pour():
     assert "mixed" in r["msgs"] and r["clicks"] > 0                     # the reaction's note and its fizz
     assert min(at(13.5)["scene"]["beaker"]["color"]) > 200              # turned white, the reaction colour
     assert val(at(15.5), "In the big beaker") == "(empty)"              # a hard shake washed it out
+
+
+# Colour checks for test_school_chemistry_*: each compares the beaker with itself or with the step
+# before, so it says what the real colour is (blue, darker, whiter...) without a tuned number.
+def _biggest(*chans):
+    return lambda prev, c: all(c[i] > c[j] for i in chans for j in range(3) if j not in chans)
+
+
+def _darker(prev, c):
+    return sum(c) < sum(prev)
+
+
+def _lighter(prev, c):
+    return sum(c) > sum(prev)
+
+
+def _whiter(prev, c):                 # milky: brighter and less tinted than the clear liquid before
+    return sum(c) > sum(prev) and max(c) - min(c) < max(prev) - min(prev)
+
+
+def _both(*checks):
+    return lambda prev, c: all(k(prev, c) for k in checks)
+
+
+# Each new chemistry preset, worked in the order its steps give: (button or "wash", the beaker's
+# effect after it, a colour check or None).
+SCHOOL_CHEMISTRY = {
+    "limewater": [(1, "none", None), (2, "fizz", None), (3, "precipitate", _whiter)],
+    "copper_hydroxide": [(1, "none", _biggest(2)), (2, "precipitate", _both(_biggest(2), _lighter)),
+                         (3, "none", _both(_biggest(2), _darker))],
+    "catalyst": [(1, "none", None), (2, "fizz", _darker), (3, "flash", None)],
+    "starch_iodine": [(1, "none", None), (2, "none", _both(_darker, _biggest(2))), (3, "none", _lighter)],
+    "cabbage": [(1, "none", _biggest(0, 2)), (2, "none", _biggest(0)), ("wash", "none", None),
+                (1, "none", _biggest(0, 2)), (3, "none", _biggest(1, 2)), (2, "fizz", _biggest(0, 2))],
+    "baking_soda": [(1, "none", None), (2, "fizz", None), (3, "cool", None),
+                    ("wash", "none", None), (1, "none", None), (3, "cool", None)],
+}
+
+
+def _work(plan: dict, steps: list) -> list:
+    """Press, dissolve and pour each step's reagent (or wash the beaker out); the beaker after each step."""
+    form = {r["button"]: r["form"] for r in plan["reagents"]}
+    default = next(e for e in catalog.EFFECTS if e["id"] == "reagents")["params"]["mix_time_s"]["def"]
+    mix = next(e["params"].get("mix_time_s", default) for e in plan["effects"] if e["effect"] == "reagents")
+    # The engine moves the colour toward its target as exp(-3t / mix_time_s): wait until less than
+    # half a colour step (of 255) is left.
+    settle = mix / 3 * math.log(2 * 255)
+    presses, tilts, shakes, checks, t = [[], [], []], [], [], [], 0.0
+    for b, _, _ in steps:
+        if b == "wash":
+            shakes.append((t + 0.5, t + 2))
+            t += 3
+        else:
+            presses[b - 1].append(t + 0.2)
+            if form[b] == "powder":
+                shakes.append((t + 0.5, t + 2.5))
+                t += 3.5
+            if form[b] != "flame":
+                tilts.append((t + 0.5, t + 4))                  # longer than a full small beaker takes
+                t += 6                                          # and the empty hand is put down
+            t += 0.5
+        t += settle
+        checks.append(t)
+    script = """function (t) {
+      var P = %s, T = %s, S = %s, inn = function (w) { return w.some(function (x) { return t > x[0] && t < x[1]; }); };
+      var tilt = inn(T) ? 80 : 0, shake = inn(S), a = tilt * Math.PI / 180;
+      return {az: shake ? 1 + 1.2 * Math.sin(t * 40) : Math.cos(a), ay: shake ? 0 : Math.sin(a),
+              ax: shake ? Math.sin(t * 37) : 0, down: [false, false, false],
+              presses: P.map(function (q) { return q.filter(function (x) { return x <= t; }).length; })};
+    }""" % (json.dumps(presses), json.dumps(tilts), json.dumps(shakes))
+    r = run(plan, t + 0.5, script)
+    assert not r["errors"], r["errors"]
+    return [at(r["frames"], c)["scene"]["beaker"] for c in checks]
+
+
+def test_school_chemistry_presets_give_the_real_colours_and_effects_in_order():
+    for pid, steps in SCHOOL_CHEMISTRY.items():
+        assert pid in presets.BY_ID, pid
+        plan = server.normalize_plan(presets.BY_ID[pid])
+        prev = None
+        beakers = _work(plan, steps)
+        for i, ((b, fx, check), bk) in enumerate(zip(steps, beakers)):
+            assert bk["fx"] == fx, (pid, i, b, bk["fx"], fx)
+            if check:
+                assert check(prev, bk["color"]), (pid, i, b, prev, bk["color"])
+            prev = bk["color"]
 
 
 def test_titration_endpoint():

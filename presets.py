@@ -206,6 +206,237 @@ PRESETS = [
                    ([1, 2, 3], "#f3f6f8", "fizz", "The purple is gone, and oxygen bubbles off")],
     ),
     _plan(
+        "limewater", ["limewater", "carbon dioxide", "co2", "marble", "calcium carbonate",
+                      "石灰水", "二氧化碳", "大理石", "碳酸钙"],
+        "Carbon dioxide and limewater", "chemistry",
+        "Button 1 puts marble chips in your small beaker: tip them into the big beaker, the flask. Button 2 "
+        "is dilute hydrochloric acid: pour it in and carbon dioxide fizzes off. The knob press leads the gas "
+        "through a tube into limewater: watch the limewater turn milky.",
+        "Your tipping and pouring are real. Everything chemical is simulated: the fizzing, the gas and the "
+        "milky limewater are drawn with the colours of the real experiment. Once you press the knob, the big "
+        "beaker shows the limewater the gas bubbles through.",
+        ["Label the two buttons and the knob: marble chips, dilute hydrochloric acid, limewater test.",
+         "Hold the board flat, like a flask you do not want to spill.",
+         "In a real lab: wear goggles. Dilute acid and limewater both sting eyes and skin; never taste anything. "
+         "Limewater is made by shaking builders' lime (calcium hydroxide) with water, letting it settle and "
+         "pouring off the clear liquid. No marble or acid? Crushed eggshell or limestone with vinegar also "
+         "gives carbon dioxide, and breathing out gently through a straw into limewater turns it milky too."],
+        [("button1", "Pick up marble chips"), ("button2", "Pick up dilute hydrochloric acid"),
+         ("tilt", "Tilt the board: tip or pour into the big beaker"),
+         ("button3", "Knob press: lead the gas into limewater"), ("shake", "Shake hard with an empty hand: start again")],
+        [("reagents", "always", {"base_color": "#dfefff"}, "tip in, pour, test the gas")],
+        ["Tip in the marble chips alone: nothing happens.", "Pour in the acid: a stream of bubbles.",
+         "Press the knob to lead the gas into limewater: it turns milky.",
+         "Start again, and lead the gas into limewater before you pour in the acid: what does the limewater show "
+         "until the acid goes in?"],
+        "CaCO₃ + 2HCl → CaCl₂ + H₂O + CO₂↑. The carbon dioxide reacts with limewater, a solution of calcium "
+        "hydroxide: Ca(OH)₂ + CO₂ → CaCO₃↓ + H₂O. Tiny white grains of calcium carbonate make it milky. This is "
+        "the test for carbon dioxide. With much more gas the milkiness clears again, because soluble calcium "
+        "hydrogencarbonate forms: CaCO₃ + H₂O + CO₂ → Ca(HCO₃)₂ (not shown here).",
+        ["Why does the limewater stay clear until the acid is poured in?",
+         "Hydrogen and oxygen do not turn limewater milky. How would you test for each of them?",
+         "Limestone buildings are slowly worn away by acid rain. Why?"],
+        "The carbon dioxide experiment is ready. Tip in the marble chips, pour in the acid, then press the knob "
+        "to lead the gas into limewater.",
+        reagents=[(1, "Marble chips", "#ece9e2", "", "lumps"), (2, "Dilute hydrochloric acid", "#e8f4ff", ""),
+                  (3, "Limewater test", "#dfefff", "", "flame")],
+        reactions=[([1, 2], "#e3eef6", "fizz", "Marble reacts with the acid: carbon dioxide bubbles off"),
+                   ([3], "#dfefff", "none", "No gas is coming: the limewater stays clear"),
+                   ([1, 3], "#dfefff", "none", "Marble without acid gives no gas: the limewater stays clear"),
+                   ([2, 3], "#dfefff", "none", "Acid without marble gives no gas: the limewater stays clear"),
+                   ([1, 2, 3], "#f2f2ee", "precipitate", "The gas turns the limewater milky: it is carbon dioxide")],
+    ),
+    _plan(
+        "copper_hydroxide", ["copper sulfate", "copper hydroxide", "sodium hydroxide", "blue precipitate", "precipitate",
+                             "硫酸铜", "氢氧化铜", "氢氧化钠", "沉淀"],
+        "Copper sulfate and sodium hydroxide: a blue precipitate", "chemistry",
+        "Pick up copper sulfate crystals, shake the board to dissolve them and pour the blue solution into the "
+        "big beaker. Pour in sodium hydroxide: a pale blue solid appears. Dilute sulfuric acid dissolves it again.",
+        "Your shaking and pouring are real. Everything chemical is simulated, with the colours of the real experiment.",
+        ["Label the two buttons and the knob: copper sulfate, sodium hydroxide, dilute sulfuric acid.",
+         "Hold the board flat, like a small beaker.",
+         "In a real lab: wear goggles. Sodium hydroxide is corrosive even when dilute and can blind, so an adult "
+         "pours it, and any splash is washed off at once with plenty of water. Copper sulfate is harmful if "
+         "swallowed: never taste, and wash your hands. Collect the copper waste in a jar; do not pour it down the drain."],
+        [("button1", "Pick up copper sulfate crystals"), ("shake", "Shake the board: dissolve the crystals"),
+         ("tilt", "Tilt the board: pour into the big beaker"), ("button2", "Pick up sodium hydroxide solution"),
+         ("button3", "Knob press: pick up dilute sulfuric acid")],
+        [("reagents", "always", {"base_color": "#dfefff", "mix_time_s": 2}, "pick, shake, pour")],
+        ["Press button 1 and shake until the crystals dissolve, then pour the blue solution into the big beaker.",
+         "Pour in the sodium hydroxide: a pale blue solid forms and sinks.",
+         "Pour in the sulfuric acid: what happens to the solid?",
+         "Wash the beaker out. Pour in the acid first, then the copper sulfate, then the sodium hydroxide: "
+         "does a solid form now?"],
+        "CuSO₄ + 2NaOH → Cu(OH)₂↓ + Na₂SO₄. Copper(II) ions meet hydroxide ions and make copper(II) hydroxide, "
+        "which does not dissolve in water: a pale blue precipitate. The sodium sulfate stays dissolved and is "
+        "colourless. Copper hydroxide is a base, so acid dissolves it and the blue solution comes back: "
+        "Cu(OH)₂ + H₂SO₄ → CuSO₄ + 2H₂O. If the acid is there first, it uses up the hydroxide ions and no "
+        "precipitate forms. The colour of a hydroxide precipitate tells chemists which metal ion is in a "
+        "solution: blue for copper(II).",
+        ["Which ions are left in the solution after the precipitate forms?",
+         "Why does no precipitate form when the acid is in the beaker first?",
+         "Iron(III) ions give a red-brown precipitate with sodium hydroxide. How could you use that?"],
+        "The copper sulfate experiment is ready. Press button one for the crystals, shake to dissolve them, then tilt to pour.",
+        reagents=[(1, "Copper sulfate", "#2b8fd6", "", "powder"), (2, "Sodium hydroxide", "#e8f4ff", ""),
+                  (3, "Dilute sulfuric acid", "#e8f4ff", "")],
+        reactions=[([1], "#2b8fd6", "none", "A blue solution of copper sulfate"),
+                   ([1, 2], "#7cc4ea", "precipitate", "A pale blue precipitate of copper(II) hydroxide"),
+                   ([1, 3], "#2b8fd6", "none", "Acidified copper sulfate: still blue"),
+                   ([2, 3], "#e8f4ff", "heat", "Acid and alkali neutralise: a little warmer"),
+                   ([1, 2, 3], "#2b8fd6", "none", "The acid dissolves the precipitate: blue copper sulfate again")],
+    ),
+    _plan(
+        "catalyst", ["catalyst", "hydrogen peroxide", "peroxide", "manganese dioxide", "manganese(iv) oxide",
+                     "oxygen", "glowing splint", "催化剂", "二氧化锰", "过氧化氢", "氧气", "带火星"],
+        "Hydrogen peroxide and a catalyst: oxygen", "chemistry",
+        "Pour hydrogen peroxide into the big beaker: almost nothing happens. Tip in a little black manganese(IV) "
+        "oxide: oxygen fizzes off fast. The knob press puts a glowing splint in: it bursts into flame.",
+        "Your pouring and tipping are real. Everything chemical is simulated: the fizzing, the oxygen and the "
+        "splint lighting up are drawn as in the real experiment.",
+        ["Label the two buttons and the knob: hydrogen peroxide, manganese(IV) oxide, glowing splint.",
+         "Hold the board flat, like a small beaker.",
+         "In a real lab: wear goggles. Use dilute hydrogen peroxide, 3 to 6 % as sold in pharmacies: stronger "
+         "peroxide burns skin. The mixture froths and gets hot, so use a tall container and only a pinch of "
+         "catalyst, and stand back. An adult lights the splint and blows it out, away from hair and paper. "
+         "Never taste. No manganese(IV) oxide? A slice of raw potato or a little dried yeast works too: both "
+         "contain catalase, a catalyst made by living things."],
+        [("button1", "Pick up hydrogen peroxide"), ("button2", "Pick up manganese(IV) oxide powder"),
+         ("tilt", "Tilt the board: pour or tip into the big beaker"),
+         ("button3", "Knob press: put in a glowing splint"), ("shake", "Shake hard with an empty hand: start again")],
+        [("reagents", "always", {"base_color": "#dfefff"}, "pour, tip in, test with a splint")],
+        ["Pour in the hydrogen peroxide. Look closely: hardly any bubbles.",
+         "Tip in the manganese(IV) oxide: a rush of bubbles, and the beaker gets warm.",
+         "Press the knob: the glowing splint bursts into flame.",
+         "Start again and put the splint in before the catalyst: does it light up?"],
+        "2H₂O₂ → 2H₂O + O₂↑. Hydrogen peroxide breaks down into water and oxygen by itself, but very slowly. "
+        "Manganese(IV) oxide, MnO₂, is a catalyst: it makes the reaction much faster and is not used up. Filter "
+        "it off and dry it at the end and it has the same mass, ready to be used again. The reaction gives out "
+        "heat. Oxygen makes a glowing splint burst into flame: that is the test for oxygen.",
+        ["How would you show that the catalyst is not used up?",
+         "Why does the splint burst into flame in the gas but only glow in air?",
+         "Why do the bubbles slow down and stop after a while?"],
+        "The catalyst experiment is ready. Pour in the hydrogen peroxide, tip in the black powder, then press the "
+        "knob to put in a glowing splint.",
+        reagents=[(1, "Hydrogen peroxide", "#eaf6ff", ""), (2, "Manganese(IV) oxide", "#2b2724", "", "lumps"),
+                  (3, "Glowing splint", "#ff7a1a", "", "flame")],
+        reactions=[([1], "#e4f1fb", "none", "Hydrogen peroxide on its own: only a few tiny bubbles"),
+                   ([2], "#4a4440", "none", "The black powder sits in the water: nothing happens"),
+                   ([1, 2], "#3e3833", "fizz", "With the catalyst, oxygen fizzes off fast, and the beaker gets warm"),
+                   ([1, 3], "#e4f1fb", "none", "Too little oxygen: the splint only glows"),
+                   ([2, 3], "#4a4440", "none", "No oxygen is made: the splint only glows"),
+                   ([1, 2, 3], "#3e3833", "flash", "The glowing splint bursts into flame: the gas is oxygen")],
+    ),
+    _plan(
+        "starch_iodine", ["starch", "iodine", "vitamin c", "淀粉", "碘", "维生素c"],
+        "Starch and iodine: blue-black", "chemistry",
+        "Pour starch solution into the big beaker, then iodine solution: the brown iodine turns blue-black. "
+        "Then pick up a crushed vitamin C tablet, shake the board to dissolve it and pour it in: the colour goes.",
+        "Your shaking and pouring are real. Everything chemical is simulated, with the colours of the real experiment.",
+        ["Label the two buttons and the knob: starch solution, iodine solution, vitamin C tablet.",
+         "Hold the board flat, like a small beaker.",
+         "In a real lab: wear goggles. Iodine stains skin and clothes and is harmful if swallowed: use a few drops "
+         "of pharmacy iodine in a cup of water, and never taste. For the starch solution an adult boils a pinch "
+         "of cornflour, cassava or rice starch in water and lets it cool. A slice of potato or bread turns "
+         "blue-black with iodine too."],
+        [("button1", "Pick up starch solution"), ("button2", "Pick up iodine solution"),
+         ("button3", "Knob press: pick up a crushed vitamin C tablet"), ("shake", "Shake the board: dissolve the tablet"),
+         ("tilt", "Tilt the board: pour into the big beaker")],
+        [("reagents", "always", {"base_color": "#dfefff", "mix_time_s": 1.5}, "pour, pour, shake, pour")],
+        ["Pour in the starch solution: cloudy, almost colourless.",
+         "Pour in the iodine solution: watch the colour.",
+         "Press the knob, shake until the vitamin C dissolves, and pour it in: watch the blue-black.",
+         "Wash the beaker out and pour in iodine without starch: what colour is it?"],
+        "Iodine fits inside the coiled starch molecule (amylose), and together they absorb almost all visible "
+        "light: a blue-black colour. This is the test for starch. Vitamin C (ascorbic acid) is a reducing agent: "
+        "it turns iodine into colourless iodide ions, C₆H₈O₆ + I₂ → C₆H₆O₆ + 2HI, so the blue-black goes. "
+        "The same reaction is used to measure the vitamin C in fruit juice.",
+        ["Which foods contain starch? How would you test a slice of potato?",
+         "Why does vitamin C take the blue-black colour away?",
+         "If you pour in more iodine than the vitamin C can use up, what will you see?"],
+        "The starch experiment is ready. Pour in the starch, then the iodine, then dissolve the vitamin C by shaking.",
+        reagents=[(1, "Starch solution", "#eef0ec", ""), (2, "Iodine solution", "#c47f2a", ""),
+                  (3, "Vitamin C tablet", "#f7f3e6", "", "powder")],
+        reactions=[([1], "#e9ece8", "none", "Starch in water: cloudy, almost colourless"),
+                   ([2], "#d9a65a", "none", "Iodine in water: yellow-brown"),
+                   ([1, 2], "#1b1e4b", "none", "Starch turns iodine blue-black"),
+                   ([1, 3], "#e9ece8", "none", "Starch and vitamin C: no colour"),
+                   ([2, 3], "#eef2f0", "none", "Vitamin C turns the iodine colourless"),
+                   ([1, 2, 3], "#e9ece8", "none", "Vitamin C has used up the iodine: the blue-black is gone")],
+    ),
+    _plan(
+        "cabbage", ["red cabbage", "cabbage", "anthocyanin", "natural indicator",
+                    "紫甘蓝", "红甘蓝", "花青素", "天然指示剂"],
+        "Red cabbage indicator", "chemistry",
+        "Red cabbage juice is purple. Pour it into the big beaker, then vinegar: it turns red-pink. Wash out and "
+        "start again with baking soda solution: blue-green. Vinegar and baking soda together fizz.",
+        "Your pouring is real. Everything chemical is simulated, with the colours of real red cabbage juice.",
+        ["Label the two buttons and the knob: red cabbage juice, vinegar, baking soda solution.",
+         "Hold the board flat, like a small beaker.",
+         "To make the juice: chop red cabbage, cover it with hot water, wait until the water is purple and pour it "
+         "off. An adult handles the hot water. Everything comes from the kitchen, but in the lab it is not food: "
+         "goggles if you have them (vinegar stings the eyes), never taste, and wash your hands."],
+        [("button1", "Pick up red cabbage juice"), ("button2", "Pick up vinegar"),
+         ("button3", "Knob press: pick up baking soda solution"), ("tilt", "Tilt the board: pour into the big beaker"),
+         ("shake", "Shake hard with an empty hand: wash the big beaker out")],
+        [("reagents", "always", {"base_color": "#dfefff"}, "pour, compare")],
+        ["Pour in the cabbage juice: purple.", "Pour in vinegar: red-pink.",
+         "Shake to wash the beaker out. Pour in juice, then baking soda solution: blue-green.",
+         "Now pour in vinegar too: it fizzes, and the colour goes back toward red-violet.",
+         "Predict: what colour would soap (pH 9 to 10) or washing soda (pH 11) give?"],
+        "The colour comes from anthocyanins, pigments whose shape, and so their colour, changes with the pH: red "
+        "in strong acid (pH 1 to 2), red-pink in vinegar (pH about 3), purple when neutral (pH 7), blue to "
+        "blue-green in baking soda (pH about 8.3), green in stronger bases (pH 10 to 11) and yellow above pH 12. "
+        "Vinegar (acetic acid) and baking soda (sodium hydrogencarbonate) neutralise each other: "
+        "CH₃COOH + NaHCO₃ → CH₃COONa + H₂O + CO₂↑. Household vinegar holds more acid than a baking soda "
+        "solution holds base, so the mixture ends slightly acidic: red-violet.",
+        ["Why is cabbage juice called a natural indicator?",
+         "Lemon juice, soap, toothpaste: which colour does each give? Try it at home.",
+         "Why does the colour go back toward red-violet when vinegar and baking soda are mixed?"],
+        "The red cabbage experiment is ready. Pour in the juice, then vinegar or baking soda, and watch the colour.",
+        reagents=[(1, "Red cabbage juice", "#6b3fa0", ""), (2, "Vinegar", "#f3f1e8", ""),
+                  (3, "Baking soda solution", "#eef3f6", "")],
+        reactions=[([1], "#6b3fa0", "none", "Red cabbage juice: purple"),
+                   ([1, 2], "#d6336c", "none", "Vinegar is an acid: the juice turns red-pink"),
+                   ([1, 3], "#2a8c96", "none", "Baking soda is a weak base: the juice turns blue-green"),
+                   ([2, 3], "#eef1ee", "fizz", "Vinegar and baking soda fizz: carbon dioxide"),
+                   ([1, 2, 3], "#9c3f8f", "fizz", "They neutralise with a fizz: the colour goes back toward red-violet")],
+    ),
+    _plan(
+        "baking_soda", ["baking soda", "bicarbonate", "hydrogencarbonate", "vinegar", "endothermic",
+                        "小苏打", "碳酸氢钠", "醋", "吸热"],
+        "Baking soda and vinegar: fizzing and cold", "chemistry",
+        "Tip baking soda into the big beaker, then pour in vinegar: carbon dioxide fizzes up. The knob press puts "
+        "a thermometer in: the mixture has got colder. This reaction takes heat in.",
+        "Your tipping and pouring are real. Everything chemical is simulated, the temperature included.",
+        ["Label the two buttons and the knob: baking soda, vinegar, thermometer.",
+         "Hold the board flat, like a small beaker.",
+         "In a real lab: use a big cup, the foam can spill over. Goggles if you have them (vinegar stings the "
+         "eyes), and never taste. No thermometer? Hold the bottom of the cup in your palm before and after."],
+        [("button1", "Pick up baking soda"), ("button2", "Pick up vinegar"),
+         ("tilt", "Tilt the board: tip or pour into the big beaker"),
+         ("button3", "Knob press: put in the thermometer"), ("shake", "Shake hard with an empty hand: start again")],
+        [("reagents", "always", {"base_color": "#dfefff"}, "tip in, pour, read the thermometer")],
+        ["Tip in the baking soda.", "Pour in the vinegar: it fizzes.",
+         "Press the knob: is the mixture colder or warmer than the room?",
+         "Start again with baking soda in plain water and press the knob: a little colder too. Which is colder?"],
+        "NaHCO₃ + CH₃COOH → CH₃COONa + H₂O + CO₂↑. This reaction takes in more energy than it gives out, so it "
+        "takes heat from the water around it: it is endothermic, and the temperature falls by a few degrees. "
+        "Baking soda dissolving in plain water takes in a little heat too, but less. Burning, and neutralising "
+        "an acid with an alkali, are the opposite: exothermic, they give heat out.",
+        ["Is the fizzing reaction exothermic or endothermic? How do you know?",
+         "Why compare with baking soda in plain water?",
+         "Where does the heat the reaction takes in come from?"],
+        "The baking soda experiment is ready. Tip in the baking soda, pour in the vinegar, then press the knob "
+        "to read the thermometer.",
+        reagents=[(1, "Baking soda", "#f7f7f5", "", "lumps"), (2, "Vinegar", "#f3f1e8", ""),
+                  (3, "Thermometer", "#b0bec5", "", "flame")],
+        reactions=[([1, 2], "#eef1ee", "fizz", "Baking soda and vinegar fizz: carbon dioxide"),
+                   ([3], "#dfefff", "none", "The thermometer reads room temperature"),
+                   ([1, 3], "#e8eef2", "cool", "Baking soda dissolving in water: a little colder"),
+                   ([2, 3], "#e8ecee", "none", "Vinegar in water: room temperature"),
+                   ([1, 2, 3], "#eef1ee", "cool", "The thermometer falls: the reaction takes heat in from the water")],
+    ),
+    _plan(
         "pendulum", ["pendulum", "period", "swing", "单摆", "摆", "周期"],
         "Measuring g with a pendulum", "physics",
         "Hang the board on a string as the bob. The motion sensor times the swings and works out g.",
@@ -893,7 +1124,9 @@ FEATURED = ["induction", "lens", "titration"]
 HANDS = {
     "flame_test": "press, blow", "magnet": "two boards: walk together", "third_law": "push at a wall",
     "titration": "tip to pour, shake to swirl", "indicator": "pick, pour", "hydrogen": "tip in, pour, light",
-    "permanganate": "pick, shake, pour",
+    "permanganate": "pick, shake, pour", "limewater": "tip in, pour, test the gas",
+    "copper_hydroxide": "pick, shake, pour", "catalyst": "pour, tip in, test with a splint",
+    "starch_iodine": "pour, shake, pour", "cabbage": "pour, compare", "baking_soda": "tip in, pour, read the thermometer",
     "pendulum": "swing", "free_fall": "drop", "geiger": "move, press", "circuit": "press, turn",
     "states": "turn up the heat", "resonance": "turn, feel", "hooke": "push, pull", "motion": "walk",
     "friction": "tilt, press", "slope": "tilt", "circular": "spin", "energy": "lift, lower",
