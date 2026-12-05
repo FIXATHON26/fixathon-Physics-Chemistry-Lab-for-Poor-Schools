@@ -102,10 +102,7 @@
 
     <h2>THE BOARD IN YOUR HAND</h2>
     <div id="stage">
-      <div class="lcd" aria-label="The board's small screen">
-        <div class="vessel"><i id="lcdFill"></i></div>
-        <div class="lcdText"><span id="lcd1"></span><b id="lcd2"></b><span id="lcd3"></span></div>
-      </div>
+      <canvas id="lcd" class="lcd" width="160" height="80" aria-label="The board's small screen"></canvas>
       <div id="grid" class="grid" aria-label="Light grid"></div>
       <div class="meters">
         <div class="meter"><span>Motor</span><div class="track"><i id="motorBar"></i></div><b id="motorTxt">off</b></div>
@@ -190,6 +187,7 @@
 
 <script src="offline.js"></script>
 <script src="engine.js"></script>
+<script src="boardscreen.js"></script>
 <script src="scenes.js"></script>
 <script src="scenes-chem.js"></script>
 <script src="scenes-mech.js"></script>

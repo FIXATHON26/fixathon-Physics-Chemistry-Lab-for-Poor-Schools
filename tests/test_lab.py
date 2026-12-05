@@ -179,7 +179,9 @@ POUR = """function (t) {
 def test_reagents_pick_shake_and_pour():
     # A (liquid) at 0.5 s, poured 1-4 s; B (crystals) at 5 s, tilted at once 5.5-6.5 s (nothing
     # pours), shaken 7-9 s, poured 9.5-12.5 s; then hands empty and a hard shake 14-15 s.
-    tilt = "(t > 1 && t < 4) || (t > 5.5 && t < 6.5) || (t > 9.5 && t < 12.5) ? 80 : 0"
+    # Tipped past level (100 degrees): the pour follows the beaker's shape, and below 90 degrees a
+    # real beaker keeps what is under its lip (test_reagents_a_tipped_beaker_keeps_what_is_below_the_lip).
+    tilt = "(t > 1 && t < 4) || (t > 5.5 && t < 6.5) || (t > 9.5 && t < 12.5) ? 100 : 0"
     shake = "(t > 7 && t < 9) || (t > 14 && t < 15)"
     r = run(one("reagents"), 16, POUR % (tilt, shake, "t > 0.5 ? 1 : 0", "t > 5 ? 1 : 0"))
     at = lambda t: next(f for f in r["frames"] if f["t"] >= t)
@@ -260,7 +262,7 @@ def _work(plan: dict, steps: list) -> list:
         checks.append(t)
     script = """function (t) {
       var P = %s, T = %s, S = %s, inn = function (w) { return w.some(function (x) { return t > x[0] && t < x[1]; }); };
-      var tilt = inn(T) ? 80 : 0, shake = inn(S), a = tilt * Math.PI / 180;
+      var tilt = inn(T) ? 100 : 0, shake = inn(S), a = tilt * Math.PI / 180;   // past level: it all pours
       return {az: shake ? 1 + 1.2 * Math.sin(t * 40) : Math.cos(a), ay: shake ? 0 : Math.sin(a),
               ax: shake ? Math.sin(t * 37) : 0, down: [false, false, false],
               presses: P.map(function (q) { return q.filter(function (x) { return x <= t; }).length; })};
@@ -305,8 +307,10 @@ def test_titration_by_tilting_the_burette_drops_swirl_and_a_verdict():
     r = run(one("titration"), 46, script % (tilt, "t > 10 && t < 11"))
     f = r["frames"]
     v = lambda t: val(at(f, t), "Titrant added")
-    assert abs(v(9.99) - 15) < 0.2                                     # full tilt: a stream of 1.5 mL/s
-    assert val(at(f, 5), "Tap") == "stream" and val(at(f, 20), "Tap") == "drop by drop"
+    assert abs(v(9.99) - 15) < 0.2                                     # full tilt: 1.5 mL/s
+    # 1.5 mL/s is 30 drops a second, still apart (a stream from LabEngine.STREAM_RATE, 32.8 a second:
+    # test_titration_drops_run_into_a_stream_once_they_touch); this test said "stream" at 0.6 mL/s before.
+    assert val(at(f, 5), "Tap") == "drop by drop" and val(at(f, 20), "Tap") == "drop by drop"
     slow = (v(30) - v(20)) / 10
     assert 0.2 < slow < 0.5                                            # 50 degrees: (30/60)^2 x 1.5 = 0.375 mL/s
     assert r["clicks"] > 100                                           # every drop clicks
@@ -1314,6 +1318,7 @@ def _page():
     assert len(ids) == len(set(ids)), "duplicate id in index.html"
     c = quickjs.Context()
     c.eval((LAB / "web" / "engine.js").read_text())
+    c.eval((LAB / "web" / "boardscreen.js").read_text())
     c.eval((LAB / "web" / "classroom.js").read_text())
     c.eval("var IDS = " + json.dumps(ids))
     c.eval(FAKE_PAGE)
@@ -1361,7 +1366,10 @@ def test_page_script_starts_and_runs_every_preset():
 
 def test_page_drives_a_board_in_the_firmware_s_own_words():
     """What the page writes to the serial port must be what firmware/project.yaml parses."""
-    token = re.compile(r"^(p[0-9a-f]{54}|t\d+,\d+|m-?\d+|r[0-9a-f]{6}|b[12][0-9a-f]{6}|z[01]|d[0-9a-f]{6}\d\d\|[ -:<-{}~]*\|[ -:<-{}~]*\|[ -:<-{}~]*)$")
+    token = re.compile(r"^(p[0-9a-f]{54}|t\d+,\d+|m-?\d+|r[0-9a-f]{6}|b[12][0-9a-f]{6}|z[01]|d[0-9a-f]{6}\d\d\|[ -:<-{}~]*\|[ -:<-{}~]*\|[ -:<-{}~]*"
+                       # the board's picture (g) and its one-shot events (e): values are decimals, RRGGBB or a-z words
+                       r"|g(0|[VPFCMTWRZ](,[a-z]{1,2}=[-0-9a-z.:]+)*(\|[mcsu][ -:<-{}~]{0,26}){0,2})"
+                       r"|e[a-z]+(,[a-z]{1,2}=[-0-9a-z.:]+)*)$")
     c, pump, load = _page()
     c.eval("fire('connect', 'click')")
     pump()
@@ -1369,9 +1377,10 @@ def test_page_drives_a_board_in_the_firmware_s_own_words():
 
     clock = [5000]
 
-    def step(dist=300, presses=(0, 0, 0)):
+    def step(dist=300, presses=(0, 0, 0), tilt=0, knob=7):
         clock[0] += 33                                  # the board's millis(); one frame is 33 ms on the page too
-        value = [dist, 0, 0, 1, 0, 0, 0, 7, 0, *presses, 0, clock[0]]
+        a = math.radians(tilt)
+        value = [dist, 0, round(math.sin(a), 3), round(math.cos(a), 3), 0, 0, 0, knob, 0, *presses, 0, clock[0]]
         line = {"type": "event", "payload": {"event_type": "sensor", "key": "s", "value": value}}
         c.eval("feed(%s)" % json.dumps(json.dumps(line) + "\n"))
         pump()
@@ -1421,6 +1430,33 @@ def test_page_drives_a_board_in_the_firmware_s_own_words():
     step()
     step()
     assert [t for t in sent() if t.startswith("z")] == ["z1", "z0"]       # once per change
+
+    # The board's picture: a beaker picked up and tipped past level. A g token only when it changes.
+    c.eval("SENT = []")
+    load("indicator")
+    for i in range(50):
+        step(presses=(1 if i > 5 else 0, 0, 0), tilt=100 if i > 15 else 0)
+    pics = [t for t in sent() if t.startswith("g")]
+    assert any(t.startswith("gV,m=r,") and "|uHydrochloric acid" in t for t in pics), pics[:3]
+    assert all(a != b for a, b in zip(pics, pics[1:]))                    # never the same picture twice in a row
+    assert ",sg=0" in pics[0] and any(",sg=1" in t for t in pics)          # the gate opens once a liquid is held still
+    # Titration: a knob click is a burst of drops, sent as an event (20 drops of 0.05 mL for 1 mL).
+    c.eval("SENT = []")
+    load("titration")
+    for i in range(10):
+        step(knob=7 if i < 5 else 8)
+    toks = sent()
+    assert any(t.startswith("gV,m=t,") for t in toks)
+    # ... at the fastest rate drops stay apart: a 0.05 mL drop is d = (6 V / pi)^(1/3) mm across, and drops
+    # leaving the tip from rest 1/r apart are g / (2 r^2) apart, so r = sqrt(g / (2 d)) (g = engine.js's G).
+    d = (6 * 0.05 * 1000 / math.pi) ** (1 / 3)
+    assert [t for t in toks if t.startswith("e")] == ["edrop,n=20,r=%s" % ("%.3f" % math.sqrt(9810 / (2 * d))).rstrip("0")]
+    # Back to an experiment with no picture: g0, and the text screen is sent again with it.
+    c.eval("SENT = []")
+    load("magnet")
+    step()
+    first = json.loads(json.loads(c.eval("JSON.stringify(SENT)"))[0])["value"].split(";")
+    assert "g0" in first and any(t.startswith("d") for t in first[first.index("g0"):])
 
 
 # A depth picture as the board sends it (key "z"): a wall at 600 mm, a 3 x 3 block at 200 mm in

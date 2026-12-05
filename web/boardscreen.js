@@ -1,9 +1,10 @@
 /* The board's small screen, 160 x 80, on the page.
  *
- * 1. The drawer: a line-by-line mirror of the C block between `// lab_draw begin` and `// lab_draw end`
- *    in firmware/project.yaml, with the same integer arithmetic, so for the same tokens, accelerometer
- *    samples and clock both give the same list of drawing operations (tests/test_lab.py compiles the
- *    C block with g++ and compares the lists exactly). Change both together.
+ * 1. The drawer, written to be mirrored line by line in plain C between `// lab_draw begin` and
+ *    `// lab_draw end` in firmware/project.yaml: integers only (a sine table in steps of 1/16384, floor
+ *    and truncating division spelled out), so for the same tokens, accelerometer samples and clock both
+ *    give the same list of drawing operations. The C block is not written yet; once it is, a test is to
+ *    compile it with g++ and compare the two lists exactly. Change both together.
  * 2. The wire: the one encoder of the page's picture (g) and event (e) tokens, and its fixed-point
  *    formatter.
  * 3. The pixels: Adafruit GFX's line, triangle, circle, round-rect and classic-font text, ported so the
@@ -65,6 +66,10 @@
     var r = (rgb >> 16) & 255, g = (rgb >> 8) & 255, b = rgb & 255;
     return ((r & 0xF8) << 8) | ((g & 0xFC) << 3) | (b >> 3);
   }
+  // The one way a liquid's colour (the page's colour, as the engine gives it) becomes a fill on the screen,
+  // for every vessel: its tint over the black screen, the colour with its grey part taken out (each
+  // channel times chroma / max). A colourless liquid has no tint, so it is drawn as the glass outline and
+  // the surface's highlight, not as a grey fill. Solids (lumps, grains) keep their own colour.
   function lab_tint(rgb) {
     var r = (rgb >> 16) & 255, g = (rgb >> 8) & 255, b = rgb & 255;
     var mx = Math.max(r, g, b), mn = Math.min(r, g, b);
@@ -178,6 +183,14 @@
     var fx = k < 0 ? '' : st.val[k];
     if (was !== st.kind || fx !== st.fx) { st.fx = lab_copy(fx, 0, fx.length, LAB_VLEN); st.fxAt = now; }
   }
+  // The board's own tilt (whole degrees, the engine's acos(az/|a|), none below 0.05 g as there) and the
+  // side the vessel tips to: the sign of gravity along the screen's long axis, held until that component
+  // is bigger than 3 standard deviations of the accelerometer's own scatter at rest. The scatter is
+  // estimated from the data: the variance of one sample to the next is twice the noise variance, taken
+  // over windows of LAB_WIN samples, and the stillest of the last LAB_WINS windows is "at rest". It is
+  // never taken below the quantisation of a 1 mg step (variance 1/12 mg^2). Everything is multiplied by
+  // 12 to stay in integers: rest = 12 * sum = 12 * 2 * LAB_WIN * variance, floor 2 * LAB_WIN.
+  // C mirror: the products here need 64-bit integers (4000^2 * 384 > 2^31).
   function lab_sense(st, ax, ay, az) {
     ax = lab_clamp(ax, -4000, 4000); ay = lab_clamp(ay, -4000, 4000); az = lab_clamp(az, -4000, 4000);
     var a = [ax, ay, az], tilt = 0;
@@ -215,8 +228,12 @@
       g.text(0, i === 0 ? 0 : LAB_H - 8, 1, lab_kind_color(st.text[i].charAt(0)), st.text[i].slice(1));
     }
   }
-  function lab_draw_tilt(g, x, y, tilt) { g.text(x, y, 1, LAB_MEASURED, 'tilt ' + String(tilt)); }
+  // The measured tilt, in the measured colour with its number (the font is ASCII: no degree sign).
+  function lab_draw_tilt(g, x, y, tilt) { g.text(x, y, 1, LAB_MEASURED, 'tilt ' + String(tilt) + ' deg'); }
 
+  // The small beaker in the hand: drawn LAB_HANDH px high, pivoting about its pouring lip (top right corner
+  // when upright), its width from the aspect the page sends (ha = width / height of the engine's beaker).
+  // The big beaker stands to the right, under the lip. Layout only: no engine number lives here.
   var LAB_LIPX = 96, LAB_LIPY = 34, LAB_HANDH = 36, LAB_BX0 = 108, LAB_BX1 = 155, LAB_BTOP = 46, LAB_BBOT = 71;
   function lab_pt(f, m, bx, by) {
     var dx = bx - f.W16, dy = by - f.H16;
@@ -285,10 +302,15 @@
       st.anim = 1;
     }
   }
+  // The hand's beaker in its own frame, in 1/16 px: x across from the far wall to the lip wall, y up from
+  // the base. The liquid's area is conserved as it tips (the engine's pour rule, D3): while the surface
+  // meets both walls it passes through the middle at the upright height LH; once it meets the base the
+  // liquid is a right triangle of area LH * W. `head` is how far the surface stands above the lip, so
+  // there is a stream exactly when the engine's rule says the surface is over the lip.
   function lab_draw_reagents(st, g, now) {
     var m = st.side, th = st.tilt > 90 ? 90 : st.tilt, i, P, Q;
-    var W = lab_rdiv(LAB_HANDH * lab_num(st, 'ha', 0), 1000);
-    var f = { x0: LAB_LIPX, y0: LAB_LIPY, S: lab_sin(th), C: lab_cos(th), W16: W * 16, H16: LAB_HANDH * 16 };
+    var W16 = lab_rdiv(LAB_HANDH * 16 * lab_num(st, 'ha', 0), 1000), W = W16 >> 4;
+    var f = { x0: LAB_LIPX, y0: LAB_LIPY, S: lab_sin(th), C: lab_cos(th), W16: W16, H16: LAB_HANDH * 16 };
     var bc = lab_col(st, 'bc');
     var bl = lab_rdiv(lab_clamp(lab_num(st, 'bl', 0), 0, 1000) * (LAB_BBOT - LAB_BTOP - 1), 1000);
     lab_mline(g, m, LAB_BX0, LAB_BTOP, LAB_BX0, LAB_BBOT, LAB_GLASS);
@@ -318,6 +340,7 @@
           }
           px.push(0); py.push(yL);
         } else {
+          // C mirror: 2 * LH * W16 * C reaches about 1.1e10: use 64-bit integers here.
           var a = lab_isqrt(Math.floor(2 * LH * f.W16 * f.C / f.S));
           if (a > f.W16) a = f.W16;
           var b = Math.floor(a * f.S / f.C);
@@ -359,19 +382,27 @@
     g.line(A[0], A[1], B[0], B[1], LAB_GLASS);
     g.line(B[0], B[1], C[0], C[1], LAB_GLASS);
     g.line(C[0], C[1], D[0], D[1], LAB_GLASS);
+    // The stream: only while the page's gate is open (sg: something pourable in hand, not being shaken)
+    // and the surface is over the lip. The sheet of liquid over a lip is 2/3 of the head deep (critical
+    // depth over a broad-crested weir), drawn 1 to 3 px; its top edge is the highlight, so a colourless
+    // stream shows as a highlight line as the colourless liquid does.
     if (lab_num(st, 'sg', 0) > 0 && head > 0) {
       var tx = 120, ty = LAB_BBOT - 1 - bl, thick = lab_clamp(lab_rdiv(2 * head, 3 * 16), 1, 3);
-      var sc = liquid ? liquid : LAB_SHINE, lx = LAB_LIPX, ly = LAB_LIPY;
+      var lx = LAB_LIPX, ly = LAB_LIPY;
       for (var k = 0; k < 8; k++) {
         var xa = lx + idiv((tx - lx) * k, 8), ya = ly + idiv((ty - ly) * k * k, 64);
         var xb = lx + idiv((tx - lx) * (k + 1), 8), yb = ly + idiv((ty - ly) * (k + 1) * (k + 1), 64);
-        for (var j = 0; j < thick; j++) lab_mline(g, m, xa + j, ya, xb + j, yb, sc);
+        lab_mline(g, m, xa, ya, xb, yb, LAB_SHINE);
+        for (var j = 1; j <= thick; j++) lab_mline(g, m, xa + j, ya, xb + j, yb, liquid);
       }
       st.anim = 1;
     }
-    lab_draw_tilt(g, 0, 10, st.tilt);
+    lab_draw_tilt(g, 0, LAB_H - 18, st.tilt);
   }
 
+  // Titration: the burette above a conical flask. Drops fall under gravity on the board's own clock, at
+  // the drawing's scale: the flask is drawn LAB_FLASK_PX high for a 250 mL narrow-neck conical flask's
+  // 145 mm (ISO 1773). g = 9.807 m/s^2 (standard gravity).
   var LAB_TX = 77, LAB_TIP = 47, LAB_FNECK = 54, LAB_FBOT = 71, LAB_FLASK_PX = 23, LAB_FLASK_MM = 145, LAB_G_MM = 9807;
   function lab_fall(t) {
     if (t > 10000) return 1 << 20;
@@ -381,7 +412,8 @@
   function lab_fx_r(y) { return LAB_TX + 4 + idiv((y - LAB_FNECK) * 14, LAB_FBOT - LAB_FNECK); }
   function lab_draw_titration(st, g, now) {
     var tc = lab_col(st, 'tc'), bc = lab_col(st, 'bc'), cc = lab_col(st, 'cc'), i, y;
-    var tcol = tc < 0 ? 0 : lab_tint(tc), drop = tcol ? tcol : LAB_SHINE;
+    // A falling drop of clear titrant is seen by the light it catches: drawn in the highlight colour.
+    var tcol = tc < 0 ? 0 : lab_tint(tc), drop = LAB_SHINE;
     var bh = lab_rdiv(lab_clamp(lab_num(st, 'bu', 0), 0, 1000) * 29, 1000);
     g.line(LAB_TX - 3, 10, LAB_TX - 3, 40, LAB_GLASS);
     g.line(LAB_TX + 3, 10, LAB_TX + 3, 40, LAB_GLASS);
@@ -785,6 +817,7 @@
     Recorder: Recorder, Raster: Raster, Mock: Mock,
     // the drawer's geometry, for tests that look at its pixels
     geometry: { lipX: LAB_LIPX, lipY: LAB_LIPY, handH: LAB_HANDH, bx0: LAB_BX0, bx1: LAB_BX1, btop: LAB_BTOP, bbot: LAB_BBOT,
-                tx: LAB_TX, tip: LAB_TIP, fbot: LAB_FBOT, longAxis: LAB_LONG_AXIS, longSign: LAB_LONG_SIGN }
+                tx: LAB_TX, tip: LAB_TIP, fbot: LAB_FBOT, longAxis: LAB_LONG_AXIS, longSign: LAB_LONG_SIGN,
+                glass: LAB_GLASS, shine: LAB_SHINE }
   };
 })(typeof window !== 'undefined' ? window : globalThis);
