@@ -116,6 +116,9 @@ code:
       int nss;
       int64_t wins[LAB_WINS];
       int nwins, wi;
+      int32_t gbuf[LAB_WIN];                          // the last LAB_WIN samples along the long axis, mg
+      int64_t gsum;
+      int gn, gi;
       char fx[LAB_VLEN + 1];
       uint32_t fxAt;
       int32_t burst, burstRate;
@@ -332,13 +335,19 @@ code:
         }
       }
       st->prev = gl; st->havePrev = 1;
+      if (st->gn == LAB_WIN) st->gsum -= st->gbuf[st->gi]; else st->gn++;
+      st->gbuf[st->gi] = gl; st->gsum += gl; st->gi = (st->gi + 1) % LAB_WIN;
       int side = st->side;
       if (st->nwins > 0) {
-        int64_t q = st->wins[0];
-        for (i = 1; i < st->nwins; i++) if (st->wins[i] < q) q = st->wins[i];
-        int64_t rest = q * 12;
+        int64_t w[LAB_WINS];
+        int j;
+        for (i = 0; i < st->nwins; i++) {
+          for (j = i; j > 0 && w[j - 1] > st->wins[i]; j--) w[j] = w[j - 1];
+          w[j] = st->wins[i];
+        }
+        int64_t rest = w[(st->nwins - 1) >> 1] * 12;
         if (rest < 2 * LAB_WIN) rest = 2 * LAB_WIN;
-        if ((int64_t)gl * gl * 2 * LAB_WIN * 12 > 9 * rest) side = gl > 0 ? 1 : -1;
+        if (st->gsum * st->gsum * 2 * LAB_WIN * 12 > 9 * (int64_t)st->gn * rest) side = st->gsum > 0 ? 1 : -1;
       }
       if (tilt != st->tilt || side != st->side) st->dirty = 1;
       st->tilt = tilt; st->side = side;
@@ -644,6 +653,7 @@ code:
       g->line(g, x, y, x + dir * len, y, c);
       lab_head(g, x + dir * len, y, dir * 16, 0, c);
     }
+    static int lab_arrow_x(int x, int len, int dir) { return dir < 0 ? (x < len ? len : x) : (x > LAB_W - 1 - len ? LAB_W - 1 - len : x); }
     #define LAB_POLE_N 0xF904
     #define LAB_POLE_S 0xC618
     #define LAB_FIELD 0x7BEF
@@ -733,8 +743,9 @@ code:
         g->line(g, x1, LAB_PAXY + 6, x1, LAB_PAXY + 10, LAB_MEASURED);
         g->line(g, x2, LAB_PAXY + 6, x2, LAB_PAXY + 10, LAB_MEASURED);
         int al = 2 + (int)lab_rdiv(f * 20, 1000);
-        lab_arrow(g, (LAB_PX0 + x1) >> 1, LAB_PAXY - 8, al, like ? -1 : 1, LAB_WHITE);
-        lab_arrow(g, (x2 + x3) >> 1, LAB_PAXY - 12, al, like ? 1 : -1, LAB_WHITE);
+        int ma = (LAB_PX0 + x1) >> 1, mb = (x2 + x3) >> 1, da = like ? -1 : 1;
+        lab_arrow(g, lab_arrow_x(ma, al, da), LAB_PAXY - 8, al, da, LAB_WHITE);
+        if (mb < LAB_W) lab_arrow(g, lab_arrow_x(mb, al, -da), LAB_PAXY - 12, al, -da, LAB_WHITE);
       }
       lab_draw_mm(g, 0, 62, "gap ", st->mm);
     }

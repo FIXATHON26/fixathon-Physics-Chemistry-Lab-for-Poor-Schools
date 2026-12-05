@@ -134,6 +134,7 @@
   function lab_new() {
     return { kind: '', kv: lab_kvnew(), text: ['', ''], ntext: 0, dcol: 0, dlevel: 0, d1: '', d2: '', d3: '',
              tilt: 0, side: 1, prev: 0, havePrev: 0, ss: 0, nss: 0, wins: [0, 0, 0, 0, 0, 0, 0, 0], nwins: 0, wi: 0,
+             gbuf: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], gsum: 0, gn: 0, gi: 0,
              fx: '', fxAt: 0, burst: 0, burstRate: 0, burstAt: 0, dirty: 1, anim: 0, mm: -1, frameUs: 0,
              gasOn: 0, gasN: 0, gasAt: 0, gasHits: 0, gx: [], gy: [], gvx: [], gvy: [] };
   }
@@ -219,13 +220,16 @@
     if (was !== st.kind || fx !== st.fx) { st.fx = lab_copy(fx, 0, fx.length, LAB_VLEN); st.fxAt = now; }
   }
   // The board's own tilt (whole degrees, the engine's acos(az/|a|), none below 0.05 g as there) and the
-  // side the vessel tips to: the sign of gravity along the screen's long axis, held until that component
-  // is bigger than 3 standard deviations of the accelerometer's own scatter at rest. The scatter is
-  // estimated from the data: the variance of one sample to the next is twice the noise variance, taken
-  // over windows of LAB_WIN samples, and the stillest of the last LAB_WINS windows is "at rest". It is
-  // never taken below the quantisation of a 1 mg step (variance 1/12 mg^2). Everything is multiplied by
-  // 12 to stay in integers: rest = 12 * sum = 12 * 2 * LAB_WIN * variance, floor 2 * LAB_WIN.
-  // C mirror: ss, wins and the products need 64 bits (4000^2 * 384 > 2^31).
+  // side the vessel tips to: the sign of gravity along the screen's long axis, held until the mean of that
+  // component over its last n (up to LAB_WIN) samples is further from 0 than 3 standard errors of such a
+  // mean, 3 sigma / sqrt(n) (3: the usual convention). sigma, the accelerometer's own scatter, is
+  // estimated from the data: the variance of one sample to the next is twice the noise variance, summed
+  // over windows of LAB_WIN samples, and the median of the last LAB_WINS windows is taken (the stillest
+  // would be too small, and the tilt is then sure too soon). It is never taken below the quantisation of
+  // a 1 mg step (variance 1/12 mg^2). Everything is multiplied by 12 to stay in integers:
+  // rest = 12 * sum = 12 * 2 * LAB_WIN * variance, floor 2 * LAB_WIN; the test (S/n)^2 > 9 sigma^2 / n
+  // for the sum S of the n samples is then S^2 * 2 * LAB_WIN * 12 > 9 * n * rest.
+  // C mirror: ss, wins, gsum and the products need 64 bits (4000^2 * 384 > 2^31).
   function lab_sense(st, ax, ay, az) {
     ax = lab_clamp(ax, -4000, 4000); ay = lab_clamp(ay, -4000, 4000); az = lab_clamp(az, -4000, 4000);
     var a = [ax, ay, az], tilt = 0, i;
@@ -241,13 +245,18 @@
       }
     }
     st.prev = gl; st.havePrev = 1;
+    if (st.gn === LAB_WIN) st.gsum -= st.gbuf[st.gi]; else st.gn++;
+    st.gbuf[st.gi] = gl; st.gsum += gl; st.gi = (st.gi + 1) % LAB_WIN;
     var side = st.side;
     if (st.nwins > 0) {
-      var q = st.wins[0];
-      for (i = 1; i < st.nwins; i++) if (st.wins[i] < q) q = st.wins[i];
-      var rest = q * 12;
+      var w = [], j;                              // the windows in order (insertion), for their median
+      for (i = 0; i < st.nwins; i++) {
+        for (j = i; j > 0 && w[j - 1] > st.wins[i]; j--) w[j] = w[j - 1];
+        w[j] = st.wins[i];
+      }
+      var rest = w[(st.nwins - 1) >> 1] * 12;
       if (rest < 2 * LAB_WIN) rest = 2 * LAB_WIN;
-      if (gl * gl * 2 * LAB_WIN * 12 > 9 * rest) side = gl > 0 ? 1 : -1;
+      if (st.gsum * st.gsum * 2 * LAB_WIN * 12 > 9 * st.gn * rest) side = st.gsum > 0 ? 1 : -1;
     }
     if (tilt !== st.tilt || side !== st.side) st.dirty = 1;
     st.tilt = tilt; st.side = side;
@@ -441,7 +450,7 @@
 
   // Titration: the burette above a conical flask. Drops fall under gravity on the board's own clock, at
   // the drawing's scale: the flask is drawn LAB_FLASK_PX high for a 250 mL narrow-neck conical flask's
-  // 145 mm (ISO 1773). g = 9.807 m/s^2 (standard gravity).
+  // 145 mm (a typical 250 mL conical flask, not checked). g = 9.807 m/s^2 (standard gravity).
   var LAB_TX = 77, LAB_TIP = 47, LAB_FNECK = 54, LAB_FBOT = 71, LAB_FLASK_PX = 23, LAB_FLASK_MM = 145, LAB_G_MM = 9807;
   function lab_fall(t) {                           // px fallen after t ms; C: 64 bits (about 2.3e13)
     if (t > 10000) return 1 << 20;
@@ -548,6 +557,8 @@
     g.line(x, y, x + dir * len, y, c);
     lab_head(g, x + dir * len, y, dir * 16, 0, c);
   }
+  // Where an arrow from x, len px long that way, starts so that all of it (tip and head) is on the screen.
+  function lab_arrow_x(x, len, dir) { return dir < 0 ? (x < len ? len : x) : (x > LAB_W - 1 - len ? LAB_W - 1 - len : x); }
   var LAB_POLE_N = 0xF904, LAB_POLE_S = 0xC618, LAB_FIELD = 0x7BEF, LAB_YELLOW = 0xFFE0, LAB_COPPER = 0xDBA6;
   // A bar magnet seen from the side: its S half from x0, its N half to x1 (either way round), letters on.
   function lab_bar(g, xs, xn, y, h) {
@@ -630,10 +641,12 @@
       g.line(x2, LAB_PAXY + 6, x2, LAB_PAXY + 10, LAB_MEASURED);
       // The force on each magnet, from the model, as a fraction of the force at near_mm: apart when like
       // poles face, together when unlike ones do. From each magnet's middle, at two heights so they never
-      // run over each other.
+      // run over each other. Each is moved in to stay whole on the screen; the other magnet's only while
+      // its middle is on the screen.
       var al = 2 + lab_rdiv(f * 20, 1000);
-      lab_arrow(g, (LAB_PX0 + x1) >> 1, LAB_PAXY - 8, al, like ? -1 : 1, LAB_WHITE);
-      lab_arrow(g, (x2 + x3) >> 1, LAB_PAXY - 12, al, like ? 1 : -1, LAB_WHITE);
+      var ma = (LAB_PX0 + x1) >> 1, mb = (x2 + x3) >> 1, da = like ? -1 : 1;
+      lab_arrow(g, lab_arrow_x(ma, al, da), LAB_PAXY - 8, al, da, LAB_WHITE);
+      if (mb < LAB_W) lab_arrow(g, lab_arrow_x(mb, al, -da), LAB_PAXY - 12, al, -da, LAB_WHITE);
     }
     lab_draw_mm(g, 0, 62, 'gap ', st.mm);
   }
