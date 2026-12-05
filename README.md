@@ -294,6 +294,13 @@ credentials at hand:
   against the page's copy operation for operation; it has not run on a board. How long one
   drawing takes there is measured by the board and sent as the last telemetry field
   (microseconds); if it takes longer than a telemetry tick, the board draws less often.
+  The two magnets' field lines are traced step by step in whole numbers and are likely the
+  slowest picture to draw; that time has not been seen.
+- **Which side the other magnet, the coil and the piston come from.** The small screen draws
+  them to the right of the board's own magnet or cylinder, as if the distance sensor faced the
+  screen's right edge. Which edge it really faces has not been checked.
+- **The bar magnet's length in the pole model.** 75 mm, a common school pair, is from memory
+  of suppliers' lists, not checked against a catalogue (`magnet_mm`, catalog.py).
 - **The distance sensor's real update rate.** 30 Hz at 4 × 4 is the SDK's documented
   figure, not measured here; TOGETHER Science measured the stock firmware at 2 Hz on a
   10-port board.

@@ -726,26 +726,42 @@
     if (p.temp_source !== 'fixed') O.read('Temperature', T, '°C', 0, 'simulated');
   };
 
+  // Boyle's law. The hand is the piston of a cylinder whose length is the distance to it, so the volume is
+  // V = d / far_mm of the volume at far_mm, and the smallest is near_mm / far_mm: both the experiment's
+  // own numbers. At one temperature P V stays the same, so P = 1 / V atm with 1 atm at far_mm.
+  // The board's screen draws the gas as GAS_DOTS dots, all at one speed (the average: the temperature does
+  // not change), bouncing off the walls and off the piston (web/boardscreen.js lab_draw_gas). A dot moving
+  // at angle a crosses the cylinder and back in 2 L / (v |cos a|), so the piston is hit
+  // v / (2 L) * sum |cos a| times a second: in a cylinder V times as long, 1 / V times as often. The clicks
+  // come at that rate, from the same dots and the same geometry the screen draws.
+  var GAS_DOTS = 12;                                   // a display choice: enough to see, few enough to follow one
+  var GAS_CROSS = 1;                                   // dot speed in cylinder lengths (at far_mm) a second: the real
+                                                       // average speed of air, about 460 m/s, slowed for the eye
+  function gasAngle(i, n) { return Math.trunc(360 * (2 * i + 1) / (2 * n)); }   // whole degrees, as the drawer has them
+  function gasHitRate(v) {
+    for (var i = 0, s = 0; i < GAS_DOTS; i++) s += Math.abs(Math.cos(gasAngle(i, GAS_DOTS) * Math.PI / 180));
+    return GAS_CROSS * s / (2 * v);
+  }
   impl.gas_pressure = function (F) {
-    var p = F.p, st = F.st, O = F.O, c = hex(p.color), i;
-    var v = p.volume_source === 'knob' ? clamp(1 - F.I.knob * 0.05, 0.2, 1)
-      : clamp(0.2 + 0.8 * norm(F, 'distance', p.near_mm, p.far_mm), 0.2, 1);
+    var p = F.p, O = F.O, c = hex(p.color);
+    var vmin = Math.min(1, p.near_mm / p.far_mm), knob = p.volume_source === 'knob';
+    var v = knob ? clamp(1 - F.I.knob * 0.05, vmin, 1) : clamp(sourceValue(F, 'distance') / p.far_mm, vmin, 1);
     var P = 1 / v;                                     // atm, with 1 atm at full volume
-    var hits = poisson(6 * P * F.dt);
-    if (hits) O.clicks++;
-    var rows = v > 0.7 ? 3 : v > 0.4 ? 2 : 1;          // the piston pushes the gas into fewer rows
-    if (!st.g || F.t - st.gT > 0.1) {
-      st.gT = F.t; st.g = [];
-      for (i = 0; i < 4; i++) st.g.push((3 - rows) * 3 + Math.floor(Math.random() * rows * 3));
-    }
-    for (i = 0; i < st.g.length; i++) O.add(st.g[i], c, 0.9);
-    for (i = 0; i < (3 - rows) * 3; i++) O.add(i, [90, 90, 90], 0.25);
+    O.clicks += poisson(gasHitRate(v) * F.dt);
+    // The lights: a bar from 1 atm (empty) to the highest pressure the piston can make, 1 / vmin (full).
+    var k = clamp((P - 1) / ((1 / vmin - 1) || 1), 0, 1);
+    O.bar(k, c);
     if (p.sound) O.sing(120 * P, 0.25);
-    O.buzz((P - 1) / 4 * 0.5);
+    O.buzz(0.5 * k);
     O.read('Volume', v * 100, '%', 0, 'simulated');
     O.read('Pressure', P, 'atm', 2, 'simulated');
     O.read('P × V', P * v, '', 2, 'simulated');
     O.plot('Pressure atm', P);
+    // The board's screen: the cylinder, its piston where the board's own distance puts it (the same rule,
+    // near_mm and far_mm sent), or at the engine's volume when the knob is the piston.
+    O.picture('P', { m: 'gas', n: GAS_DOTS, u: GAS_CROSS, nr: p.near_mm, fr: p.far_mm, v: knob ? v : null, c: c },
+              [{ kind: 's', text: 'P ' + P.toFixed(2) + ' atm  V ' + Math.round(v * 100) + '%' },
+               { kind: 's', text: 'dots at the average speed' }]);
   };
 
   impl.half_life = function (F) {
@@ -765,22 +781,31 @@
   };
 
   var FORCE_LABEL = { magnet_repel: 'Magnetic repulsion', magnet_attract: 'Magnetic attraction', gravity: 'Gravity', electric: 'Electric force', generic: 'Force' };
+  // Two magnets in the pole model (the board's screen draws it, web/boardscreen.js lab_draw_pair): each bar
+  // magnet is a pole at each end, magnet_mm apart. The force between the two facing poles goes as
+  // 1 / d^2 (law inverse_square), as a fraction of its value at near_mm, never above 1. It has no end:
+  // far_mm is only where a linear law reaches nothing (and the far end of the screen's picture).
+  var POLE_N = [255, 0, 0];                            // the north pole's light: the firmware's own magnet red
   impl.force_field = function (F) {
-    var p = F.p, I = F.I, O = F.O, f = 0;
+    var p = F.p, I = F.I, O = F.O, f = 0, magnet = p.kind === 'magnet_repel' || p.kind === 'magnet_attract';
     if (I.dist != null) {
-      var d = clamp(I.dist, p.near_mm, p.far_mm);
-      if (p.law === 'linear') f = 1 - (d - p.near_mm) / ((p.far_mm - p.near_mm) || 1);
+      var d = Math.max(I.dist, p.near_mm);
+      if (p.law === 'linear') f = Math.max(0, 1 - (d - p.near_mm) / ((p.far_mm - p.near_mm) || 1));
       else if (p.law === 'inverse') f = p.near_mm / d;
       else f = Math.pow(p.near_mm / d, 2);
-      if (I.dist >= p.far_mm) f = 0;
     }
     if (!F.g.on) f = 0;
-    O.fill(hex(p.color), 0.06 + 0.94 * f);
+    // The lights: this board is a magnet, its facing pole north, so the grid glows in the north pole's red.
+    O.fill(magnet ? POLE_N : hex(p.color), 0.06 + 0.94 * f);
     if (p.vibrate) O.buzz(f);
     if (p.sound && f > 0.02) O.sing(150 + 650 * f, 0.15 + 0.35 * f);
     O.read('Distance', I.dist == null ? 'out of range' : I.dist / 10, I.dist == null ? '' : 'cm', 1, 'measured');
     O.read(FORCE_LABEL[p.kind] || 'Force', f * 100, '%', 0, 'simulated');
     O.plot('Force %', f * 100);
+    // The board's screen: the gap from its own distance sensor, the other magnet and the force from the model.
+    if (magnet) O.picture('F', { m: 'pair', lk: p.kind === 'magnet_repel', ml: p.magnet_mm, fr: p.far_mm, f: f },
+                          [{ kind: 's', text: 'pole model  force ' + Math.round(f * 100) + '%' },
+                           { kind: 'u', text: '100% = force at ' + Math.round(p.near_mm / 10 * 10) / 10 + ' cm' }]);
   };
 
   impl.reaction_force = function (F) {
@@ -1472,6 +1497,18 @@
              p.motion !== 'distance' ? 'spin or shake the magnet'
              : cur === 0 ? 'move the magnet' : flipping ? 'coil resists the turn' : face === st.pole ? 'coil pushes back' : 'coil pulls back',
              col, k);
+    // The board's screen, for a magnet moved to and from the coil (the generator's and the shaker's flux are
+    // not drawn): the magnet turned as the engine turns it, its field lines spaced at equal flux so the
+    // number through the coil follows fluxPerTurn at the board's own distance (coil radius sent), and the
+    // needle at the engine's current, with its sign, on the same square-root scale as the lights.
+    if (p.motion === 'distance') {
+      var ci = Math.round(cur);
+      O.picture('F', { m: 'coil', an: Math.round((st.pole > 0 ? 1 - st.flip : st.flip) * 180), ca: COIL_CM * 10,
+                       nd: (cur > 0 ? 1 : cur < 0 ? -1 : 0) * k, fc: face },
+                [{ kind: 's', text: 'current ' + (ci > 0 ? '+' : '') + ci + ' mA' }, { kind: 'u', text: 'turns ' + turns }]);
+    }
+    // The button that turns the magnet round shows the pole toward the coil.
+    if (p.flip_button) O.btn[p.flip_button - 1] = st.pole > 0 ? [255, 40, 40] : [40, 90, 255];
   };
 
   impl.lens = function (F) {

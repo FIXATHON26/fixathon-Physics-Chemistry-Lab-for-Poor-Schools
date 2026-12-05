@@ -124,7 +124,8 @@ def test_force_grows_as_the_wall_gets_nearer():
     def vib(mm):
         return run(one("force_field"), 1, STILL % (mm, 0, 0))["frames"][-1]["vib"]
     assert vib(60) > vib(120) > vib(300) > 0
-    assert vib(600) == 0
+    # Beyond far_mm the inverse square goes on (D6: one pole model, no cutoff); it was 0 there before.
+    assert abs(vib(600) - (40 / 600) ** 2) < 1e-9
     assert abs(vib(80) / vib(160) - 4) < 0.01          # inverse square
 
 
@@ -154,9 +155,12 @@ def test_a_second_board_pointed_at_this_one_is_a_magnet():
     }"""
     f = run(presets.BY_ID["magnet"] and server.normalize_plan(presets.BY_ID["magnet"]), 12, script)["frames"]
     at = lambda t: next(x for x in f if x["t"] >= t)
-    assert at(1)["vib"] == 0                                    # far apart: no force
+    # Far apart the force is small, not nothing: the pole model's 1/d^2 has no end at far_mm (D6; this
+    # asserted 0 beyond far_mm before).
+    mm = lambda t: 1000 - t / 6 * 950 if t < 6 else 50 + (t - 6) / 6 * 950
+    assert abs(at(1)["vib"] - (100 / mm(at(1)["t"])) ** 2) < 0.002
     assert 0 < at(4.5)["vib"] < at(5.2)["vib"] < at(5.9)["vib"]  # nearer and nearer
-    assert at(5.9)["vib"] > 0.5 and at(11.5)["vib"] == 0
+    assert at(5.9)["vib"] > 0.5 and at(11.5)["vib"] < at(1)["vib"]
 
 
 def test_flame_default_is_red_and_yellow_and_reagent_recolours_it():
@@ -645,12 +649,158 @@ def test_board_screen_tips_to_the_side_gravity_shows_beyond_the_scatter_at_rest(
     assert _shot(c, g, samples=still + [[0, -60, 1000], [0, 0, 1000]])[2] == -1   # and stays there when flat
 
 
+# ---- the F and P pictures mean what the engine says (D5, D6, D7) ----
+DRAW_PIC = """
+function drawPic(picJson, mm, nowsJson) {
+  var B = LabBoardScreen, st = B.newState(), rec = null, nows = JSON.parse(nowsJson);
+  B.take(st, 'g', B.encode(JSON.parse(picJson)).slice(1), nows[0]);
+  B.sense(st, 0, 0, 1000); B.range(st, mm);
+  nows.forEach(function (t) { rec = new B.Recorder(); B.frame(st, t, rec); });
+  return JSON.stringify({ops: rec.ops, hits: st.gasHits, geo: B.geometry});
+}
+"""
+
+
+def _draw_pic(pic: dict, mm: int, nows=(0,)) -> dict:
+    """The display list of the last frame the page's copy of the board draws for the engine's picture."""
+    assert pic, "the engine gave no picture"
+    c = _screen_ctx()
+    c.eval(DRAW_PIC)
+    return json.loads(c.eval("drawPic")(json.dumps(pic), mm, json.dumps(list(nows))))
+
+
+def _net_crossings(ops, colours, x, y0, y1) -> int:
+    """Field-line segments in these colours crossing the vertical x between y0 and y1, + left to right."""
+    n = 0
+    for op in ops:
+        if op[0] != "line" or op[5] not in colours or (op[1] < x) == (op[3] < x):
+            continue
+        y = op[2] + (op[4] - op[2]) * (x - op[1]) / (op[3] - op[1])
+        if y0 < y < y1:
+            n += 1 if op[3] > op[1] else -1
+    return n
+
+
+def test_induction_board_screen_lines_through_the_coil_follow_the_engine_s_flux():
+    plan = server.normalize_plan(presets.BY_ID["induction"])
+    flip = "function (t) { return {az: 1, dist: %d, knob: 0, presses: [t > 1 ? 1 : 0, 0, 0]}; }"
+    seen = set()
+    for mm, script in ((25, STILL % (25, 0, 0)), (40, STILL % (40, 0, 0)), (60, STILL % (60, 0, 0)), (110, STILL % (110, 0, 0)),
+                       (35, flip % 35), (400, STILL % (400, 0, 0))):
+        f = run(plan, 2.5, script)["frames"][-1]
+        phi = abs(val(f, "Flux through the coil") / val(f, "Coil turns"))              # the engine's flux per turn
+        d = _draw_pic(f["pic"], mm)
+        geo, K = d["geo"], d["geo"]["fluxK"]
+        assert min(abs(phi * 2 * K - (2 * k + 1)) for k in range(K)) > 0.05, (mm, phi)   # not at a line's edge
+        want = 2 * sum(1 for k in range(K) if (2 * k + 1) / (2 * K) < phi)            # lines at equal steps of flux
+        cx = geo["mxc"] + mm * geo["crad"] / 40                                       # the coil's plane, its radius 40 mm
+        y0, y1 = geo["caxy"] - geo["crad"], geo["caxy"] + geo["crad"]
+        drawn = _net_crossings(d["ops"], (geo["field"], geo["yellow"]), cx, y0, y1)
+        lit = _net_crossings(d["ops"], (geo["yellow"],), cx, y0, y1)
+        assert drawn == want == lit, (mm, phi, want, drawn, lit)
+        seen.add(want)
+    assert len(seen) >= 3 and 0 in seen                                               # none far away, more and more near
+
+
+def test_boyle_board_screen_piston_follows_the_board_s_own_distance():
+    plan = server.normalize_plan(presets.BY_ID["boyle"])
+    pic = run(plan, 0.5, STILL % (300, 0, 0))["frames"][-1]["pic"]
+    far = pic["fields"]["fr"]
+    for mm in (400, 300, 200, 100, 50):
+        d = _draw_pic(pic, mm)
+        geo = d["geo"]
+        piston = [op for op in d["ops"] if op[0] == "fill" and op[3:5] == [2, geo["gy1"] - geo["gy0"] - 1]]
+        assert len(piston) == 1 and piston[0][5] == geo["measured"], piston                 # measured: the board's own reading
+        assert piston[0][1] == geo["gx0"] + int(geo["gl"] * mm / far), (mm, piston[0][1])   # V = d / far of the cylinder
+        assert any(op[0] == "text" and op[5] == "hand %d mm" % mm for op in d["ops"])
+
+
+def test_boyle_pressure_times_distance_stays_the_same():
+    plan = server.normalize_plan(presets.BY_ID["boyle"])
+    near, far = (plan["effects"][0]["params"][k] for k in ("near_mm", "far_mm"))
+    for mm in range(int(near), int(far) + 1, 25):
+        P = val(run(plan, 0.2, STILL % (mm, 0, 0))["frames"][-1], "Pressure")
+        assert abs(P * mm - far) <= P * 1, (mm, P)                          # within one 1 mm step of the sensor
+    assert val(run(plan, 0.2, STILL % (int(near) // 2, 0, 0))["frames"][-1], "Pressure") == far / near   # the piston stops at near
+
+
+def test_boyle_board_screen_dots_hit_the_piston_as_often_as_the_volume_allows():
+    plan = server.normalize_plan(presets.BY_ID["boyle"])
+    pic = run(plan, 0.5, STILL % (300, 0, 0))["frames"][-1]["pic"]
+    n, u, far = pic["fields"]["n"], pic["fields"]["u"], pic["fields"]["fr"]
+    rate = u * sum(abs(math.cos(math.radians(int(360 * (2 * i + 1) / (2 * n))))) for i in range(n)) / 2   # at V = 1, a second
+    secs = 30
+    for mm in (400, 200, 100):
+        hits = _draw_pic(pic, mm, range(0, secs * 1000 + 1, 33))["hits"]
+        # Each dot's hits are its crossings, so the count can be off by one per dot, no more.
+        assert abs(hits - rate * secs * far / mm) <= n, (mm, hits, rate * secs * far / mm)
+
+
+SEEDED = "(function () { var s = 12345; Math.random = function () { s = (s * 1103515245 + 12345) %% 2147483648; return s / 2147483648; }; })();"
+
+
+def test_boyle_clicks_come_as_often_as_the_drawn_dots_hit_the_piston():
+    plan = server.normalize_plan(presets.BY_ID["boyle"])
+    c = ctx()
+    c.eval(SEEDED % ())
+    secs = 120
+    for mm in (400, 100):
+        r = json.loads(c.eval("run")(json.dumps(plan), secs, STILL % (mm, 0, 0)))
+        pic = r["frames"][-1]["pic"]["fields"]
+        rate = pic["u"] * sum(abs(math.cos(math.radians(int(360 * (2 * i + 1) / (2 * pic["n"]))))) for i in range(pic["n"])) / 2
+        want = rate * pic["fr"] / mm * secs                                  # the dots' hits on the piston (test above)
+        assert abs(r["clicks"] - want) < 5 * math.sqrt(want), (mm, r["clicks"], want)   # a Poisson count: 5 sd
+
+
+def test_boyle_lights_fill_from_one_atmosphere_to_the_highest_pressure():
+    plan = server.normalize_plan(presets.BY_ID["boyle"])
+    near, far = (plan["effects"][0]["params"][k] for k in ("near_mm", "far_mm"))
+    lit = lambda mm: sum(1 for p in run(plan, 0.3, STILL % (mm, 0, 0))["frames"][-1]["grid"] if max(p) > 0)
+    assert lit(far) == 0 and lit(near) == 9
+    for mm in (300, 200, 100):
+        k = (far / mm - 1) / (far / near - 1)                                # (P - 1) / (P at near - 1)
+        assert lit(mm) == math.ceil(9 * k - 1e-9), (mm, lit(mm), 9 * k)
+
+
+def test_magnet_board_screen_draws_the_measured_gap_and_the_pole_model_s_force():
+    plan = server.normalize_plan(presets.BY_ID["magnet"])
+    p = plan["effects"][0]["params"]
+    for mm in (150, 300, 1000):
+        f = run(plan, 0.5, STILL % (mm, 0, 0))["frames"][-1]
+        force = val(f, "Magnetic repulsion") / 100
+        assert abs(force - min(1, (p["near_mm"] / mm) ** 2)) < 1e-9, (mm, force)   # 1/d^2, no end at far_mm
+        assert all(px[0] > 0 and px[1] == px[2] == 0 for px in f["grid"])         # our pole, north, in red
+        d = _draw_pic(f["pic"], mm)
+        ops, geo = d["ops"], d["geo"]
+        scale = 152 / (2 * f["pic"]["fields"]["ml"] + p["far_mm"])                 # two magnets and far_mm across
+        gap = [op for op in ops if op[0] == "line" and op[2] == op[4] and op[5] == geo["measured"]]
+        assert len(gap) == 1 and abs(abs(gap[0][3] - gap[0][1]) - mm * scale) <= 1, (mm, gap)
+        letters = [op[5] for op in ops if op[0] == "text" and op[5] in ("N", "S")]
+        assert letters == ["S", "N", "N", "S"] or mm * scale > 160, letters        # like poles face each other
+        assert any(op[0] == "text" and op[5] == "gap %d mm" % mm for op in ops)
+        assert any(op[0] == "text" and op[5].startswith("pole model") for op in ops)
+
+
+def test_induction_button_shows_the_pole_toward_the_coil():
+    plan = server.normalize_plan(presets.BY_ID["induction"])
+    script = "function (t) { return {az: 1, dist: 300, knob: 0, presses: [t > 1 ? 1 : 0, 0, 0]}; }"
+    f = run(plan, 2, script)["frames"]
+    assert at(f, 0.5)["pic"]["fields"]["an"] == 0 and at(f, 1.9)["pic"]["fields"]["an"] == 180
+    btn = json.loads(ctx().eval("""(function () {
+      var e = LabEngine.create(CATALOG), out = [];
+      e.load(%s);
+      for (var t = 0; t < 2; t += 1 / 30) out.push(e.tick({az: 1, dist: 300, presses: [t > 1 ? 1 : 0, 0, 0]}, t).btn[0]);
+      return JSON.stringify(out); })()""" % json.dumps(plan)))
+    assert btn[10][0] > btn[10][2] and btn[-1][2] > btn[-1][0]                  # N red, then S blue once turned round
+
+
 # ---- the board draws what the page's copy draws (D8) ----
 # The drawer is written twice: plain C between `// lab_draw begin` and `// lab_draw end` in
 # firmware/project.yaml (the board), and web/boardscreen.js (the page's copy). Both are fed the same
 # script, one command a line, and print the display list of every frame:
 #   T <letter> <now> <payload>   a token as the fx line carries it (g picture, e event, d text)
 #   S <ax> <ay> <az>             one accelerometer sample, in mg
+#   D <mm>                       one distance reading, in mm (as the sensor gives it: 32767 for none)
 #   F <now>                      draw a frame at board time now (ms, unsigned 32-bit)
 PARITY_JS = """
 function parityRun(script) {
@@ -662,6 +812,8 @@ function parityRun(script) {
     } else if (ln.charAt(0) === 'S') {
       var a = ln.split(' ');
       B.sense(st, +a[1], +a[2], +a[3]);
+    } else if (ln.charAt(0) === 'D') {
+      B.range(st, +ln.slice(2));
     } else if (ln.charAt(0) === 'F') {
       var rec = new B.Recorder();
       out.push('frame ' + st.dirty);
@@ -711,6 +863,8 @@ int main(void) {
     } else if (line[0] == 'S') {
       int ax, ay, az;
       if (sscanf(line + 1, "%%d %%d %%d", &ax, &ay, &az) == 3) lab_sense(&st, ax, ay, az);
+    } else if (line[0] == 'D') {
+      lab_range(&st, atoi(line + 2));
     } else if (line[0] == 'F') {
       uint32_t now = (uint32_t)strtoul(line + 2, NULL, 10);
       printf("%%sframe %%d\n", first ? "" : "\n", st.dirty);
@@ -769,6 +923,9 @@ REAGENT_PIC = "gV,m=r,ha=0.714,hl=%s,hc=%s,hm=%s,sg=%d,bc=cee7ff,bl=%s,fx=%s|u%s
 TITRATION_PIC = ("gV,m=t,tc=52616b,bc=%s,cc=ff2c94,cs=%s,fl=0.375,bu=%s,ta=20,tb=60,dr=%s,sw=%d,en=%d"
                  "|s2.00 mL  pH 1.1|uyour tilt turns the tap")
 WRAP = 2 ** 32
+PAIR_PIC = "gF,m=pair,lk=%d,ml=%d,fr=%d,f=%s|spole model  force 25%%|u100%% = force at 10 cm"
+COIL_PIC = "gF,m=coil,an=%d,ca=40,nd=%s,fc=%d|scurrent +12 mA|uturns 100"
+GAS_PIC = "gP,m=gas,n=%d,u=%d,nr=50,fr=400%s,c=69f0ae|sP 2.00 atm  V 50%%|sdots at the average speed"
 
 
 def _parity_fixtures() -> dict:
@@ -826,6 +983,50 @@ def _parity_fixtures() -> dict:
               F(2210), T(2300, "edrop"), F(2310), T(2400, "efoo,n=3,r=5"), F(2410),
               T(2500, "edrop,n=2.9,r=0.5"), *[F(2500 + ms) for ms in (0, 1000, 1999, 2000, 2400)]]
     fx["drop events across the clock's wrap"] = burst
+    # F pair: the gap from the board's own distance (none, covered, near, far, beyond the screen), like and
+    # unlike poles, a force over its scale, and the numbers that make no picture.
+    pair = [*_at_rest(5)]
+    for k, (lk, f) in enumerate(((1, "0.25"), (0, "0.6"), (1, "1"), (0, "2"), (1, "0"))):
+        pair.append(T(k * 1000, PAIR_PIC % (lk, 75, 600, f)))
+        for mm in (32767, 10, 20, 100, 137, 250, 600, 1000, 3999, 4000):
+            pair += ["D %d" % mm, F(k * 1000 + mm % 997)]
+    pair += [T(9000, PAIR_PIC % (1, 10, 50, "0.5")), "D 3999", F(9001), "D 21", F(9002),
+             T(9100, PAIR_PIC % (1, 300, 4000, "0.5")), "D 300", F(9101),
+             T(9200, "gF,m=pair,lk=1,f=0.5|uno lengths"), F(9201), T(9300, "gF,m=pair,lk=1,ml=75,fr=0,f=0.5"), F(9301)]
+    fx["field: two magnets"] = pair
+    # F coil: the magnet turned through its angles, the coil from touching to off the screen, the needle
+    # past its ends, the near face both ways and none.
+    coil = [*_at_rest(5)]
+    for k, (an, nd, fc) in enumerate(((0, "0.4", 1), (180, "-0.9", -1), (60, "-1", -1), (90, "0", 0), (135, "1.5", 1),
+                                      (3, "-2", 0))):
+        coil.append(T(k * 1000, COIL_PIC % (an, nd, fc)))
+        for mm in (32767, 20, 23, 30, 47, 50, 100, 250, 520, 700, 3999):
+            coil += ["D %d" % mm, F(k * 1000 + mm % 991)]
+    coil += [T(7000, "gF,m=coil,an=0,nd=0.5,fc=1|uno coil radius"), "D 50", F(7001),
+             T(7100, "gF,m=coil,an=0,ca=0.5,nd=0.5|ua tiny coil"), F(7101), T(7200, "gF,m=other|uno such field"), F(7201)]
+    fx["field: magnet and coil"] = coil
+    # P gas: fixed-dt steps on the board's clock, the piston moved by the board's distance (in, out, slammed
+    # in, no reading), frames late and early, across the clock's wrap, a long pause, the knob as the piston,
+    # the dot count changed and over its limit, and the gas started afresh only by a new kind of picture.
+    t0 = WRAP - 1500
+    gas = [*_at_rest(5), "D 400", T(t0, GAS_PIC % (12, 1, "")), F(t0)]
+    for i in range(1, 60):
+        gas.append(F(t0 + 33 * i + (7 if i % 5 == 0 else 0)))
+        if i == 20: gas.append("D 200")
+        if i == 30: gas.append("D 50")
+        if i == 35: gas.append("D 10")
+        if i == 40: gas.append("D 49")
+        if i == 45: gas.append("D 32767")
+        if i == 50: gas.append(T(t0 + 33 * i, (GAS_PIC % (12, 1, "")).replace("V 50%", "V 51%")))
+    gas += [F(t0 + 2000), F(t0 + 1990), F(t0 + 9000), F(t0 + 9033),
+            T(t0 + 9100, GAS_PIC % (12, 1, ",v=0.3")), *[F(t0 + 9100 + 33 * i) for i in range(6)],
+            T(t0 + 9400, GAS_PIC % (5, 2, "")), *[F(t0 + 9400 + 33 * i) for i in range(6)],
+            T(t0 + 9700, GAS_PIC % (40, 1, "")), F(t0 + 9700), F(t0 + 9733),
+            T(t0 + 9800, GAS_PIC % (0, 1, "")), F(t0 + 9800),
+            T(t0 + 9900, "gP,m=gas,n=6,c=zz|uno speed, no near or far"), F(t0 + 9900), F(t0 + 9933),
+            T(t0 + 10000, REAGENT_PIC % (0.5, "ff2d95", "liquid", 0, 0.3, "none", "A")), F(t0 + 10000),
+            T(t0 + 10100, GAS_PIC % (12, 1, "")), F(t0 + 10100), F(t0 + 10133)]
+    fx["gas: fixed steps, the piston moving"] = gas
     many = ",".join("k%s=%d" % (chr(97 + i), i) for i in range(30))
     fx["picture off, malformed tokens"] = [
         T(0, "dff2d9540|Title|Big|Note"), *_at_rest(5, 40),
@@ -912,6 +1113,8 @@ int main(void) {
     } else if (line[0] == 'S') {
       int ax, ay, az;
       if (sscanf(line + 1, "%%d %%d %%d", &ax, &ay, &az) == 3) lab_sense(&st, ax, ay, az);
+    } else if (line[0] == 'D') {
+      lab_range(&st, atoi(line + 2));
     } else if (line[0] == 'H') {
       unsigned long now;
       int hosted;
@@ -968,6 +1171,19 @@ def test_board_draws_its_screen_only_on_a_change_or_an_animation_and_slower_when
     assert got == ["draw text", "skip", "draw picture", "skip", "draw picture", "skip",
                    "draw picture", "skip", "skip", "draw picture", "draw picture", "draw picture"], got
     # 80 ms is ceil(80 / 33) = 3 ticks: drawn on the 7th, then not before the 10th.
+
+
+def test_board_redraws_a_field_picture_when_its_own_distance_changes_and_only_then():
+    pair = PAIR_PIC % (1, 75, 600, "0.25")
+    still = REAGENT_PIC % (0.5, "ff2d95", "liquid", 0, 0.3, "none", "Still")
+    k = lambda i: "K %d 1000" % (i * 33)
+    got = _board_run(["T g 0 " + pair[1:], "D 300", k(1), "D 300", k(2),          # drawn once; the same reading: no more
+                      "D 301", k(3), "D 32767", k(4), "D 5000", k(5),            # a new reading, then none (and none again)
+                      "T g 200 " + still[1:], k(6), "D 250", k(7)])               # a vessel does not use the distance
+    assert got == ["draw picture", "skip", "draw picture", "draw picture", "skip", "draw picture", "skip"], got
+    fw = (LAB / "firmware" / "project.yaml").read_text()
+    loop = fw[fw.index("  loop: |"):]
+    assert loop.index("lab_range(&lab_st, mm)") < loop.index("lab_due(&lab_sched")   # the same tick's reading
 
 
 def test_board_drops_the_page_s_picture_when_the_page_goes_quiet():
@@ -1937,6 +2153,7 @@ def test_page_drives_a_board_in_the_firmware_s_own_words():
     near = [int(t[1:]) for t in toks if t.startswith("m")]
     assert near and max(near) > 200 and min(near) >= 0 and near == sorted(near)      # spins faster and faster, one way
     assert any(t.startswith("d") and "Distance" in t for t in toks)                    # the small screen is driven
+    assert any(t.startswith("gF,m=pair,") and "|spole model" in t for t in toks)        # ... with the pole model's picture
 
     # One board and a flame test: pixels, button lights, crackle; the pole is switched off.
     c.eval("SENT = []")
@@ -1983,9 +2200,10 @@ def test_page_drives_a_board_in_the_firmware_s_own_words():
     # leaving the tip from rest 1/r apart are g / (2 r^2) apart, so r = sqrt(g / (2 d)) (g = engine.js's G).
     d = (6 * 0.05 * 1000 / math.pi) ** (1 / 3)
     assert [t for t in toks if t.startswith("e")] == ["edrop,n=20,r=%s" % ("%.3f" % math.sqrt(9810 / (2 * d))).rstrip("0")]
-    # Back to an experiment with no picture: g0, and the text screen is sent again with it.
+    # Back to an experiment with no picture: g0, and the text screen is sent again with it. (The magnet
+    # now has a picture of its own, so the flame test is the one without.)
     c.eval("SENT = []")
-    load("magnet")
+    load("flame_test")
     step()
     first = json.loads(json.loads(c.eval("JSON.stringify(SENT)"))[0])["value"].split(";")
     assert "g0" in first and any(t.startswith("d") for t in first[first.index("g0"):])

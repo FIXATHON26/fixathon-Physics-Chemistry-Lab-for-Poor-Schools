@@ -197,7 +197,9 @@ EFFECTS = [
        kind=E(["magnet_repel", "magnet_attract", "gravity", "electric", "generic"], "magnet_repel", "sets the readout label"),
        law=E(["inverse_square", "inverse", "linear"], "inverse_square", "how force depends on distance"),
        near_mm=N(40, 20, 1000, "distance of full force"),
-       far_mm=N(500, 50, 4000, "distance where the force is gone"),
+       far_mm=N(500, 50, 4000, "distance where a linear force is gone; the far end of the board's picture"),
+       # 75 mm: the common school pair of bar magnets (75 x 15 x 5 mm in suppliers' lists; from memory, not checked).
+       magnet_mm=N(75, 10, 300, "length of each bar magnet, pole to pole (the board's picture uses the pole model)"),
        color=C("#ff1744", "light colour"),
        vibrate=B(True, "vibration follows the force"),
        sound=B(False, "pitch follows the force")),

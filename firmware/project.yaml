@@ -77,6 +77,7 @@ code:
     #define LAB_TEXT 26
     #define LAB_WIN 16
     #define LAB_WINS 8
+    #define LAB_GAS_MAX 24
     #define LAB_NUM_MAX 2147483647                    // a number is held in thousandths in 32 bits: beyond, it saturates
     // Which accelerometer axis runs along the screen's long side, and its sign: the same pair as in
     // web/boardscreen.js. NOT CHECKED ON A BOARD (README, "not yet tried").
@@ -120,6 +121,10 @@ code:
       int32_t burst, burstRate;
       uint32_t burstAt;
       int dirty, anim;
+      int mm;                                         // the board's own distance, mm; -1: no reading
+      int gasOn, gasN;                                // the gas: its dots, 1/256 px, moved in fixed steps
+      uint32_t gasAt, gasHits;
+      int32_t gx[LAB_GAS_MAX], gy[LAB_GAS_MAX], gvx[LAB_GAS_MAX], gvy[LAB_GAS_MAX];
     } LabState;
     typedef struct LabFrame { int x0, y0, S, C, W16, H16; } LabFrame;
     typedef struct LabPoly { int x[5], y[5], n; } LabPoly;
@@ -139,7 +144,9 @@ code:
     static int lab_cos(int d) { return lab_sin(d + 90); }
     static int64_t lab_isqrt(int64_t n) {
       if (n <= 0) return 0;
-      int64_t x = n, y = lab_fdiv(x + 1, 2);
+      int64_t x = 1, y;
+      while (x * x < n) x *= 2;                     // a power of two at or above the root: Newton then only falls
+      y = lab_fdiv(x + lab_fdiv(n, x), 2);
       while (y < x) { x = y; y = lab_fdiv(x + lab_fdiv(n, x), 2); }
       return x;
     }
@@ -220,7 +227,7 @@ code:
     }
     static void lab_new(LabState *st) {
       memset(st, 0, sizeof *st);
-      st->side = 1; st->dirty = 1;
+      st->side = 1; st->dirty = 1; st->mm = -1;
     }
     static int lab_kv(const char *s, int i, int n, LabKV *into, int stop) {   // (,<key>=<val>)* from s[i]
       while (i < n && s[i] == ',' && into->nkv < LAB_KV) {
@@ -274,6 +281,7 @@ code:
       st->dirty = 1;
       if (s[0] == '0') { st->kind = 0; st->kv.nkv = 0; st->ntext = 0; st->fx[0] = 0; return; }
       st->kind = s[0];
+      if (was != st->kind) st->gasOn = 0;
       st->kv.nkv = 0; st->ntext = 0;
       i = lab_kv(s, 1, n, &st->kv, 1);
       while (i < n && s[i] != '|') i++;
@@ -583,6 +591,267 @@ code:
       }
       if (lab_num(&st->kv, "en", 0) > 0) g->text(g, 136, 10, 1, LAB_WHITE, "END");
     }
+    // The board's own distance, for the gap, the coil and the piston: see lab_range in web/boardscreen.js.
+    #define LAB_DMIN 20
+    #define LAB_DMAX 4000
+    static void lab_range(LabState *st, int mm) {
+      int d = mm >= LAB_DMIN && mm < LAB_DMAX ? mm : -1;
+      if (d != st->mm && (st->kind == 'P' || st->kind == 'F')) st->dirty = 1;
+      st->mm = d;
+    }
+    static void lab_draw_mm(LabGfx *g, int x, int y, const char *label, int mm) {
+      char s[40];
+      if (mm < 0) snprintf(s, sizeof s, "%sno reading", label); else snprintf(s, sizeof s, "%s%d mm", label, mm);
+      g->fill(g, x, y - 1, 6 * (int)strlen(s) + 1, 10, 0);
+      g->text(g, x + 1, y, 1, LAB_MEASURED, s);
+    }
+    static void lab_head(LabGfx *g, int x, int y, int64_t sx, int64_t sy, uint16_t c) {
+      int64_t n = lab_isqrt(sx * sx + sy * sy);
+      int k;
+      if (n <= 0) return;
+      for (k = -1; k <= 1; k += 2) {
+        int64_t bx = lab_rdiv(-sx * 48, n), by = lab_rdiv(-sy * 48, n);
+        int64_t rx = lab_rdiv(bx * lab_cos(30) - k * by * lab_sin(30), 16384), ry = lab_rdiv(k * bx * lab_sin(30) + by * lab_cos(30), 16384);
+        g->line(g, x, y, x + (int)lab_rdiv(rx, 16), y + (int)lab_rdiv(ry, 16), c);
+      }
+    }
+    static void lab_arrow(LabGfx *g, int x, int y, int len, int dir, uint16_t c) {
+      g->line(g, x, y, x + dir * len, y, c);
+      lab_head(g, x + dir * len, y, dir * 16, 0, c);
+    }
+    #define LAB_POLE_N 0xF904
+    #define LAB_POLE_S 0xC618
+    #define LAB_FIELD 0x7BEF
+    #define LAB_YELLOW 0xFFE0
+    #define LAB_COPPER 0xDBA6
+    static void lab_bar(LabGfx *g, int xs, int xn, int y, int h) {
+      int lo = xs < xn ? xs : xn, hi = xs < xn ? xn : xs, mid = (lo + hi) >> 1;
+      g->fill(g, lo, y - h, mid - lo, 2 * h, xs < xn ? LAB_POLE_S : LAB_POLE_N);
+      g->fill(g, mid, y - h, hi - mid, 2 * h, xs < xn ? LAB_POLE_N : LAB_POLE_S);
+      if (mid - lo >= 6) {
+        g->text(g, lo + ((mid - lo - 5) >> 1), y - 3, 1, 0, xs < xn ? "S" : "N");
+        g->text(g, mid + ((hi - mid - 5) >> 1), y - 3, 1, 0, xs < xn ? "N" : "S");
+      }
+    }
+
+    // F pair: two bar magnets in the pole model: see lab_draw_pair in web/boardscreen.js.
+    #define LAB_PX0 4
+    #define LAB_PW 152
+    #define LAB_PAXY 34
+    #define LAB_FSTEP 32
+    #define LAB_FSTEPS 100
+    #define LAB_FLINES 8
+    #define LAB_FK ((int64_t)1 << 50)
+    typedef struct LabPoles { int64_t x[4], y[4]; int q[4], n; } LabPoles;
+    static int lab_field(const LabPoles *P, int64_t x, int64_t y, int64_t out[2]) {
+      int64_t bx = 0, by = 0;
+      int i;
+      for (i = 0; i < P->n; i++) {
+        int64_t dx = x - P->x[i], dy = y - P->y[i], r2 = dx * dx + dy * dy;
+        if (r2 < 576) { if (P->q[i] < 0) return i; r2 = 576; }
+        int64_t r3 = r2 * lab_isqrt(r2), inv = lab_fdiv(LAB_FK, r3);
+        bx += P->q[i] * dx * inv; by += P->q[i] * dy * inv;
+      }
+      out[0] = bx; out[1] = by;
+      return -1;
+    }
+    static void lab_trace(LabGfx *g, const LabPoles *P, int64_t x, int64_t y) {
+      int64_t B[2] = {0, 0}, psx = 0, psy = 0;
+      int s;
+      for (s = 0; s < LAB_FSTEPS; s++) {
+        int end = lab_field(P, x, y, B);
+        int64_t bx = B[0], by = B[1];
+        if (end >= 0) { g->line(g, (int)lab_rdiv(x, 16), (int)lab_rdiv(y, 16), (int)lab_rdiv(P->x[end], 16), (int)lab_rdiv(P->y[end], 16), LAB_FIELD); return; }
+        int64_t m = bx < 0 ? -bx : bx, my = by < 0 ? -by : by, sc = 1;
+        if (my > m) m = my;
+        while (m >= 32768 * sc) sc *= 2;
+        bx = lab_fdiv(bx, sc); by = lab_fdiv(by, sc);
+        int64_t mag = lab_isqrt(bx * bx + by * by);
+        if (mag == 0) return;
+        int64_t sx = lab_rdiv(bx * LAB_FSTEP, mag), sy = lab_rdiv(by * LAB_FSTEP, mag);
+        if (s > 0 && sx * psx + sy * psy < 0) return;
+        int64_t nx = x + sx, ny = y + sy;
+        g->line(g, (int)lab_rdiv(x, 16), (int)lab_rdiv(y, 16), (int)lab_rdiv(nx, 16), (int)lab_rdiv(ny, 16), LAB_FIELD);
+        if (s == 6) lab_head(g, (int)lab_rdiv(nx, 16), (int)lab_rdiv(ny, 16), sx, sy, LAB_FIELD);
+        x = nx; y = ny; psx = sx; psy = sy;
+        if (x < -128 || x > 2688 || y < 144 || y > 1136) return;
+      }
+    }
+    static void lab_draw_pair(LabState *st, LabGfx *g) {
+      int64_t ml = lab_num(&st->kv, "ml", 0), fr = lab_num(&st->kv, "fr", 0), D = 2 * ml + fr;
+      int i, j;
+      if (ml <= 0 || fr <= 0) return;
+      int like = lab_num(&st->kv, "lk", 0) > 0;
+      int f = (int)lab_clamp(lab_num(&st->kv, "f", 0), 0, 1000);
+      int64_t len = lab_rdiv(16 * LAB_PW * ml, D), y = LAB_PAXY * 16;
+      LabPoles P = {{LAB_PX0 * 16, LAB_PX0 * 16 + len, 0, 0}, {y, y, y, y}, {-1, 1, 0, 0}, 2};
+      if (st->mm >= 0) {
+        P.x[2] = P.x[1] + lab_rdiv((int64_t)16 * LAB_PW * st->mm * 1000, D); P.x[3] = P.x[2] + len;
+        P.q[2] = like ? 1 : -1; P.q[3] = -P.q[2]; P.n = 4;
+      }
+      for (i = 0; i < P.n; i++) {
+        if (P.q[i] < 0 || P.x[i] > LAB_W * 16) continue;
+        int into = i == 1 || i == 3 ? 180 : 0;
+        for (j = 0; j < LAB_FLINES; j++) {
+          int a = (int)lab_idiv(360 * (2 * j + 1), 2 * LAB_FLINES), off = (a - into + 360) % 360;
+          if (off <= 30 || off >= 330) continue;
+          lab_trace(g, &P, P.x[i] + lab_rdiv(24 * lab_cos(a), 16384), y - lab_rdiv(24 * lab_sin(a), 16384));
+        }
+      }
+      g->fill(g, 0, 0, LAB_W, 9, 0); g->fill(g, 0, LAB_H - 9, LAB_W, 9, 0);
+      int x1 = (int)lab_rdiv(P.x[1], 16);
+      lab_bar(g, LAB_PX0, x1, LAB_PAXY, 4);
+      if (P.n == 4) {
+        int x2 = (int)lab_rdiv(P.x[2], 16), x3 = (int)lab_rdiv(P.x[3], 16);
+        lab_bar(g, like ? x3 : x2, like ? x2 : x3, LAB_PAXY, 4);
+        g->line(g, x1, LAB_PAXY + 8, x2, LAB_PAXY + 8, LAB_MEASURED);
+        g->line(g, x1, LAB_PAXY + 6, x1, LAB_PAXY + 10, LAB_MEASURED);
+        g->line(g, x2, LAB_PAXY + 6, x2, LAB_PAXY + 10, LAB_MEASURED);
+        int al = 2 + (int)lab_rdiv(f * 20, 1000);
+        lab_arrow(g, (LAB_PX0 + x1) >> 1, LAB_PAXY - 8, al, like ? -1 : 1, LAB_WHITE);
+        lab_arrow(g, (x2 + x3) >> 1, LAB_PAXY - 12, al, like ? 1 : -1, LAB_WHITE);
+      }
+      lab_draw_mm(g, 0, 62, "gap ", st->mm);
+    }
+
+    // F coil: the board as a bar magnet facing a coil, lines at equal flux: see lab_draw_coil in web/boardscreen.js.
+    #define LAB_MXC 24
+    #define LAB_CAXY 39
+    #define LAB_CRAD 10
+    #define LAB_FLUXK 6
+    static int64_t lab_flux20(int64_t mm, int64_t a) {
+      int64_t a2 = lab_fdiv(a * a, 1000000);
+      if (a2 <= 0) return 0;
+      int64_t q = lab_fdiv(a2 * 1048576, mm * mm + a2);
+      return lab_fdiv(q * lab_isqrt(q * 1048576), 1048576);
+    }
+    static void lab_draw_coil(LabState *st, LabGfx *g) {
+      int32_t a = lab_num(&st->kv, "ca", 0);
+      int an = (int)lab_idiv(lab_num(&st->kv, "an", 0), 1000), c = lab_cos(an), k, t, h;
+      int ac = c < 0 ? -c : c;
+      int64_t phi = st->mm >= 0 && a > 0 ? lab_flux20(st->mm, a) : 0;
+      for (k = 0; k < LAB_FLUXK; k++) {
+        int64_t L16 = lab_rdiv((int64_t)16 * LAB_CRAD * ac * 2 * LAB_FLUXK, (int64_t)16384 * (2 * k + 1));
+        uint16_t col = (int64_t)(2 * k + 1) * 16384 * 1048576 < (int64_t)2 * LAB_FLUXK * ac * phi ? LAB_YELLOW : LAB_FIELD;
+        for (h = -1; h <= 1; h += 2) {
+          int px = LAB_MXC, py = LAB_CAXY;
+          for (t = 6; t <= 180; t += 6) {
+            int64_t s = lab_sin(t), r16 = lab_rdiv(L16 * s * s, 268435456);
+            int x = LAB_MXC + (int)lab_rdiv(lab_rdiv(r16 * lab_cos(t), 16384), 16), y = LAB_CAXY + h * (int)lab_rdiv(lab_rdiv(r16 * s, 16384), 16);
+            g->line(g, px, py, x, y, col);
+            px = x; py = y;
+          }
+          int ty = LAB_CAXY + h * (int)lab_rdiv(L16, 16);
+          if (L16 > 0 && ty > 9 && ty < LAB_H - 9) lab_head(g, LAB_MXC, ty, c > 0 ? -16 : 16, 0, col);
+        }
+      }
+      g->fill(g, 0, 0, LAB_W, 9, 0); g->fill(g, 0, LAB_H - 9, LAB_W, 9, 0);
+      int ux = lab_cos(an), uy = -lab_sin(an), W[8], e, side;
+      for (side = -1; side <= 1; side += 2) {
+        for (e = 0; e < 4; e++) {
+          int tt = side * ((e == 1 || e == 2) ? 7 : 0), ww = e < 2 ? -3 : 3;
+          W[2 * e] = LAB_MXC + (int)lab_rdiv(tt * ux - ww * uy, 16384); W[2 * e + 1] = LAB_CAXY + (int)lab_rdiv(tt * uy + ww * ux, 16384);
+        }
+        uint16_t pc = side > 0 ? LAB_POLE_N : LAB_POLE_S;
+        g->tri(g, W[0], W[1], W[2], W[3], W[4], W[5], pc);
+        g->tri(g, W[0], W[1], W[4], W[5], W[6], W[7], pc);
+      }
+      if (an == 0 || an == 180) {
+        g->text(g, an == 0 ? LAB_MXC + 1 : LAB_MXC - 6, LAB_CAXY - 3, 1, 0, "N");
+        g->text(g, an == 0 ? LAB_MXC - 6 : LAB_MXC + 1, LAB_CAXY - 3, 1, 0, "S");
+      }
+      if (st->mm >= 0 && a > 0) {
+        int cx = LAB_MXC + (int)lab_rdiv((int64_t)st->mm * 1000 * LAB_CRAD, a);
+        int32_t fc = lab_num(&st->kv, "fc", 0);
+        g->rrect(g, cx - 3, LAB_CAXY - LAB_CRAD - 1, 7, 2 * LAB_CRAD + 3, 2, LAB_COPPER);
+        if (fc != 0) {
+          g->fill(g, cx - 3, LAB_CAXY - LAB_CRAD - 11, 7, 9, 0);
+          g->text(g, cx - 2, LAB_CAXY - LAB_CRAD - 10, 1, fc > 0 ? LAB_POLE_N : LAB_POLE_S, fc > 0 ? "N" : "S");
+        }
+      }
+      int nd = (int)lab_clamp(lab_num(&st->kv, "nd", 0), -1000, 1000), na = 90 - (int)lab_idiv(nd * 60, 1000);
+      g->disc(g, 146, 28, 11, 0);
+      for (k = 30; k <= 150; k += 60) g->line(g, 146 + (int)lab_rdiv(8 * lab_cos(k), 16384), 28 - (int)lab_rdiv(8 * lab_sin(k), 16384),
+                                              146 + (int)lab_rdiv(10 * lab_cos(k), 16384), 28 - (int)lab_rdiv(10 * lab_sin(k), 16384), LAB_GLASS);
+      g->line(g, 140, 29, 152, 29, LAB_GLASS);
+      g->line(g, 146, 28, 146 + (int)lab_rdiv(9 * lab_cos(na), 16384), 28 - (int)lab_rdiv(9 * lab_sin(na), 16384), LAB_WHITE);
+      lab_draw_mm(g, 0, 62, "to coil ", st->mm);
+    }
+
+    // P gas: Boyle's cylinder, its dots moved in fixed steps on the board's clock: see lab_draw_gas in
+    // web/boardscreen.js.
+    #define LAB_GX0 4
+    #define LAB_GY0 11
+    #define LAB_GY1 59
+    #define LAB_GL 120
+    #define LAB_GAS_DT 10
+    #define LAB_GAS_CATCH 50
+    typedef struct LabHits { int32_t y[8]; int n; } LabHits;
+    static int32_t lab_gas_face(LabState *st) {
+      int64_t fr = lab_num(&st->kv, "fr", 0), nr = lab_num(&st->kv, "nr", 0);
+      int i = lab_find(&st->kv, "v");
+      if (i >= 0) return LAB_GX0 * 256 + (int32_t)lab_rdiv((int64_t)LAB_GL * 256 * lab_clamp(lab_num(&st->kv, "v", 1000), 0, 1000), 1000);
+      if (fr <= 0) return (LAB_GX0 + LAB_GL) * 256;
+      int64_t d = (int64_t)(st->mm < 0 ? LAB_DMAX : st->mm) * 1000;
+      d = lab_clamp(d, nr < fr ? nr : fr, fr);
+      return LAB_GX0 * 256 + (int32_t)lab_rdiv((int64_t)LAB_GL * 256 * d, fr);
+    }
+    static void lab_gas_init(LabState *st, int32_t face, int n, uint32_t now) {
+      int64_t spd = lab_rdiv((int64_t)lab_num(&st->kv, "u", 0) * LAB_GL * 256 * LAB_GAS_DT, 1000000);
+      int i;
+      for (i = 0; i < n; i++) {
+        uint32_t h = lab_hash(i + 31);
+        int ang = (int)lab_idiv(360 * (2 * i + 1), 2 * n);
+        st->gx[i] = LAB_GX0 * 256 + (int32_t)(h % (uint32_t)(face - LAB_GX0 * 256 + 1));
+        st->gy[i] = LAB_GY0 * 256 + (int32_t)((h >> 8) % (uint32_t)((LAB_GY1 - LAB_GY0) * 256 + 1));
+        st->gvx[i] = (int32_t)lab_rdiv(spd * lab_cos(ang), 16384); st->gvy[i] = -(int32_t)lab_rdiv(spd * lab_sin(ang), 16384);
+      }
+      st->gasN = n; st->gasAt = now; st->gasOn = 1;
+    }
+    static void lab_gas_step(LabState *st, int32_t face, LabHits *H) {
+      int32_t lo = LAB_GX0 * 256, top = LAB_GY0 * 256, bot = LAB_GY1 * 256;
+      int i;
+      for (i = 0; i < st->gasN; i++) {
+        int32_t x = st->gx[i] + st->gvx[i], y = st->gy[i] + st->gvy[i];
+        if (x > face) {
+          x = 2 * face - x;
+          if (st->gvx[i] > 0) st->gvx[i] = -st->gvx[i];
+          st->gasHits++;
+          if (H->n < 8) H->y[H->n++] = y;
+        }
+        if (x < lo) { x = 2 * lo - x; if (st->gvx[i] < 0) st->gvx[i] = -st->gvx[i]; }
+        if (x > face) x = face;
+        if (y < top) { y = 2 * top - y; st->gvy[i] = -st->gvy[i]; }
+        if (y > bot) { y = 2 * bot - y; st->gvy[i] = -st->gvy[i]; }
+        st->gx[i] = x; st->gy[i] = (int32_t)lab_clamp(y, top, bot);
+      }
+    }
+    static void lab_draw_gas(LabState *st, LabGfx *g, uint32_t now) {
+      int n = (int)lab_clamp(lab_idiv(lab_num(&st->kv, "n", 0), 1000), 0, LAB_GAS_MAX), i, k;
+      int32_t face = lab_gas_face(st);
+      int knob = lab_find(&st->kv, "v") >= 0;
+      uint16_t pc = knob ? LAB_SET : LAB_MEASURED;
+      int32_t dc = lab_col(&st->kv, "c");
+      if (!st->gasOn || n != st->gasN) lab_gas_init(st, face, n, now);
+      uint32_t steps = (now - st->gasAt) / LAB_GAS_DT;
+      LabHits H;
+      H.n = 0;
+      if (steps > LAB_GAS_CATCH) { st->gasAt = st->gasAt + (steps - LAB_GAS_CATCH) * LAB_GAS_DT; steps = LAB_GAS_CATCH; }
+      for (k = 0; k < (int)steps; k++) lab_gas_step(st, face, &H);
+      st->gasAt = st->gasAt + steps * LAB_GAS_DT;
+      int xp = face >> 8;
+      g->line(g, LAB_GX0, LAB_GY0, LAB_GX0 + LAB_GL + 4, LAB_GY0, LAB_GLASS);
+      g->line(g, LAB_GX0, LAB_GY1, LAB_GX0 + LAB_GL + 4, LAB_GY1, LAB_GLASS);
+      g->line(g, LAB_GX0, LAB_GY0, LAB_GX0, LAB_GY1, LAB_GLASS);
+      for (i = 0; i < st->gasN; i++)
+        g->fill(g, (int)lab_clamp(st->gx[i] >> 8, LAB_GX0 + 1, xp - 2), (int)lab_clamp(st->gy[i] >> 8, LAB_GY0 + 1, LAB_GY1 - 2), 2, 2,
+                dc < 0 ? LAB_WHITE : lab_rgb565(dc));
+      g->fill(g, xp, LAB_GY0 + 1, 2, LAB_GY1 - LAB_GY0 - 1, pc);
+      g->line(g, xp + 2, (LAB_GY0 + LAB_GY1) >> 1, LAB_W - 1, (LAB_GY0 + LAB_GY1) >> 1, pc);
+      for (i = 0; i < H.n; i++) g->fill(g, xp - 1, (int)lab_clamp(H.y[i] >> 8, LAB_GY0 + 1, LAB_GY1 - 2), 1, 2, LAB_WHITE);
+      if (!knob) lab_draw_mm(g, 0, 62, "hand ", st->mm);
+      if (st->gasN > 0) st->anim = 1;
+    }
     static void lab_draw_text(LabState *st, LabGfx *g) {
       g->rrect(g, 4, 5, 26, 70, 3, LAB_WHITE);
       int fill = (int)lab_idiv(st->dlevel * 66, 99);
@@ -599,6 +868,13 @@ code:
       if (st->kind == 'V') {
         if (lab_is(&st->kv, "m", "t")) lab_draw_titration(st, g, now);
         else lab_draw_reagents(st, g, now);
+        lab_draw_lines(st, g);
+      } else if (st->kind == 'F') {
+        if (lab_is(&st->kv, "m", "pair")) lab_draw_pair(st, g);
+        else if (lab_is(&st->kv, "m", "coil")) lab_draw_coil(st, g);
+        lab_draw_lines(st, g);
+      } else if (st->kind == 'P') {
+        lab_draw_gas(st, g, now);
         lab_draw_lines(st, g);
       } else {
         lab_draw_text(st, g);
@@ -725,9 +1001,10 @@ code:
         (unsigned long)lab_sched.drawUs);
 
       // The small screen, after the telemetry line so a slow drawing never delays it: the board's own
-      // tilt from the same sample the line carries (in mg, as the page's copy reads it), then a drawing
-      // if one is due.
+      // tilt from the same sample the line carries (in mg, as the page's copy reads it) and its own
+      // distance (the gap, the coil, the piston), then a drawing if one is due.
       lab_sense(&lab_st, ax, ay, az);
+      lab_range(&lab_st, mm);
       if (lab_due(&lab_sched, &lab_st)) {
         unsigned long t0 = micros();
         lab_frame(&lab_st, (uint32_t)millis(), &lab_gfx);
@@ -779,7 +1056,8 @@ code:
     //   d<RRGGBB><LL>|<title>|<big line>|<note>   the small screen's text: vessel colour,
     //                vessel level 00..99, three lines of plain text (no ; or |)
     //   g<K>(,<key>=<val>)*(|<k><text>){0,2}      a picture of kind K held on the small screen
-    //                (V vessel); g0: none, the text again. The board draws it with its own tilt and clock.
+    //                (V vessel, F field, P gas); g0: none, the text again. The board draws it with its own
+    //                tilt, distance and clock.
     //   e<name>(,<key>=<val>)*                    a one-shot event the picture animates (edrop,n=,r=)
     //   z1 / z0      the depth picture on (8 x 8 zones, 15 Hz, a "z" line when it changes) / off (4 x 4, 30 Hz)
     // d, g and e are read in place, as characters: no String is made for them.

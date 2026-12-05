@@ -47,7 +47,9 @@
   function lab_cos(d) { return lab_sin(d + 90); }
   function lab_isqrt(n) {
     if (n <= 0) return 0;
-    var x = n, y = lab_fdiv(x + 1, 2);
+    var x = 1, y;
+    while (x * x < n) x *= 2;                    // a power of two at or above the root: Newton then only falls
+    y = lab_fdiv(x + lab_fdiv(n, x), 2);
     while (y < x) { x = y; y = lab_fdiv(x + lab_fdiv(n, x), 2); }
     return x;
   }
@@ -132,7 +134,8 @@
   function lab_new() {
     return { kind: '', kv: lab_kvnew(), text: ['', ''], ntext: 0, dcol: 0, dlevel: 0, d1: '', d2: '', d3: '',
              tilt: 0, side: 1, prev: 0, havePrev: 0, ss: 0, nss: 0, wins: [0, 0, 0, 0, 0, 0, 0, 0], nwins: 0, wi: 0,
-             fx: '', fxAt: 0, burst: 0, burstRate: 0, burstAt: 0, dirty: 1, anim: 0 };
+             fx: '', fxAt: 0, burst: 0, burstRate: 0, burstAt: 0, dirty: 1, anim: 0, mm: -1,
+             gasOn: 0, gasN: 0, gasAt: 0, gasHits: 0, gx: [], gy: [], gvx: [], gvy: [] };
   }
   function lab_kv(s, i, n, into, stop) {         // (,<key>=<val>)* from s[i]; returns where it stopped
     while (i < n && s.charAt(i) === ',' && into.nkv < LAB_KV) {
@@ -182,6 +185,7 @@
     st.dirty = 1;
     if (s.charAt(0) === '0') { st.kind = ''; st.kv.nkv = 0; st.ntext = 0; st.fx = ''; return; }
     st.kind = s.charAt(0);
+    if (was !== st.kind) st.gasOn = 0;             // a new picture: the gas starts again from its seed
     st.kv.nkv = 0; st.ntext = 0;
     i = lab_kv(s, 1, n, st.kv, 1);
     while (i < n && s.charAt(i) !== '|') i++;
@@ -493,6 +497,259 @@
     }
     if (lab_num(st.kv, 'en', 0) > 0) g.text(136, 10, 1, LAB_WHITE, 'END');
   }
+  // ---- the board's own distance, for the gap, the coil and the piston (D10)
+  // In mm as the engine takes it: below 20 mm (a covered sensor) or from 4000 mm (nothing in view) there is
+  // no reading, -1 (the VL53L5CX's published range, engine.js DIST_MIN_MM / DIST_MAX_MM).
+  var LAB_DMIN = 20, LAB_DMAX = 4000;
+  function lab_range(st, mm) {
+    var d = mm >= LAB_DMIN && mm < LAB_DMAX ? mm : -1;
+    if (d !== st.mm && (st.kind === 'P' || st.kind === 'F')) st.dirty = 1;
+    st.mm = d;
+  }
+  // A measured distance with its number, in the measured colour, on a black patch (lines may run under it).
+  function lab_draw_mm(g, x, y, label, mm) {
+    var s = mm < 0 ? label + 'no reading' : label + String(mm) + ' mm';
+    g.fill(x, y - 1, 6 * s.length + 1, 10, 0);
+    g.text(x + 1, y, 1, LAB_MEASURED, s);
+  }
+  // An arrowhead at (x, y) px pointing along (sx, sy) (any length, 1/16 px): two 3 px strokes 30 degrees off.
+  function lab_head(g, x, y, sx, sy, c) {
+    var n = lab_isqrt(sx * sx + sy * sy), k;
+    if (n <= 0) return;
+    for (k = -1; k <= 1; k += 2) {
+      var bx = lab_rdiv(-sx * 48, n), by = lab_rdiv(-sy * 48, n);           // 3 px back, in 1/16 px
+      var rx = lab_rdiv(bx * lab_cos(30) - k * by * lab_sin(30), 16384), ry = lab_rdiv(k * bx * lab_sin(30) + by * lab_cos(30), 16384);
+      g.line(x, y, x + lab_rdiv(rx, 16), y + lab_rdiv(ry, 16), c);
+    }
+  }
+  function lab_arrow(g, x, y, len, dir, c) {      // a horizontal arrow from x, len px long, dir +1 right / -1 left
+    g.line(x, y, x + dir * len, y, c);
+    lab_head(g, x + dir * len, y, dir * 16, 0, c);
+  }
+  var LAB_POLE_N = 0xF904, LAB_POLE_S = 0xC618, LAB_FIELD = 0x7BEF, LAB_YELLOW = 0xFFE0, LAB_COPPER = 0xDBA6;
+  // A bar magnet seen from the side: its S half from x0, its N half to x1 (either way round), letters on.
+  function lab_bar(g, xs, xn, y, h) {
+    var lo = xs < xn ? xs : xn, hi = xs < xn ? xn : xs, mid = (lo + hi) >> 1;
+    g.fill(lo, y - h, mid - lo, 2 * h, xs < xn ? LAB_POLE_S : LAB_POLE_N);
+    g.fill(mid, y - h, hi - mid, 2 * h, xs < xn ? LAB_POLE_N : LAB_POLE_S);
+    if (mid - lo >= 6) {
+      g.text(lo + ((mid - lo - 5) >> 1), y - 3, 1, 0, xs < xn ? 'S' : 'N');
+      g.text(mid + ((hi - mid - 5) >> 1), y - 3, 1, 0, xs < xn ? 'N' : 'S');
+    }
+  }
+
+  // ---- F pair: two bar magnets in the pole model (D6). Each magnet is a pole at each end, ml apart; the
+  // field is the sum of the four poles' 1/r^2 fields, its lines traced from the north poles in 2 px steps
+  // until they reach a south pole, turn back (a neutral point), or leave the picture. The scale fits two
+  // magnets and the gap up to far_mm across the screen (the experiment's own numbers). The gap is the
+  // board's own distance (measured, green); the other magnet and the force arrows are the model.
+  var LAB_PX0 = 4, LAB_PW = 152, LAB_PAXY = 34, LAB_FSTEP = 32, LAB_FSTEPS = 100, LAB_FLINES = 8, LAB_FK = 1125899906842624;   // 2^50
+  // The field at (x, y) (1/16 px) of n poles at px[i], py[i] with signs q[i]: out = [bx, by], scaled by 2^50.
+  // Returns the index of a south pole within 1.5 px (the line ends there), or -1.
+  // C mirror: every product here needs 64 bits; none passes 2^53 (|dx| * K / r^3 <= K / r^2, r >= 24).
+  function lab_field(P, x, y, out) {
+    var bx = 0, by = 0, i;
+    for (i = 0; i < P.n; i++) {
+      var dx = x - P.x[i], dy = y - P.y[i], r2 = dx * dx + dy * dy;
+      if (r2 < 576) { if (P.q[i] < 0) return i; r2 = 576; }
+      var r3 = r2 * lab_isqrt(r2), inv = lab_fdiv(LAB_FK, r3);
+      bx += P.q[i] * dx * inv; by += P.q[i] * dy * inv;
+    }
+    out[0] = bx; out[1] = by;
+    return -1;
+  }
+  function lab_trace(g, P, x, y) {
+    var B = [0, 0], psx = 0, psy = 0, s;
+    for (s = 0; s < LAB_FSTEPS; s++) {
+      var end = lab_field(P, x, y, B), bx = B[0], by = B[1];
+      if (end >= 0) { g.line(lab_rdiv(x, 16), lab_rdiv(y, 16), lab_rdiv(P.x[end], 16), lab_rdiv(P.y[end], 16), LAB_FIELD); return; }
+      var m = bx < 0 ? -bx : bx, my = by < 0 ? -by : by, sc = 1;
+      if (my > m) m = my;
+      while (m >= 32768 * sc) sc *= 2;
+      bx = lab_fdiv(bx, sc); by = lab_fdiv(by, sc);
+      var mag = lab_isqrt(bx * bx + by * by);
+      if (mag === 0) return;
+      var sx = lab_rdiv(bx * LAB_FSTEP, mag), sy = lab_rdiv(by * LAB_FSTEP, mag);
+      if (s > 0 && sx * psx + sy * psy < 0) return;              // it turned back: a neutral point
+      var nx = x + sx, ny = y + sy;
+      g.line(lab_rdiv(x, 16), lab_rdiv(y, 16), lab_rdiv(nx, 16), lab_rdiv(ny, 16), LAB_FIELD);
+      if (s === 6) lab_head(g, lab_rdiv(nx, 16), lab_rdiv(ny, 16), sx, sy, LAB_FIELD);
+      x = nx; y = ny; psx = sx; psy = sy;
+      if (x < -128 || x > 2688 || y < 144 || y > 1136) return;  // outside the picture's band (y 9 to 71 px)
+    }
+  }
+  function lab_draw_pair(st, g) {
+    var ml = lab_num(st.kv, 'ml', 0), fr = lab_num(st.kv, 'fr', 0), D = 2 * ml + fr, i, j;
+    if (ml <= 0 || fr <= 0) return;
+    var like = lab_num(st.kv, 'lk', 0) > 0, f = lab_clamp(lab_num(st.kv, 'f', 0), 0, 1000);
+    var len = lab_rdiv(16 * LAB_PW * ml, D), y = LAB_PAXY * 16;
+    var P = { x: [LAB_PX0 * 16, LAB_PX0 * 16 + len, 0, 0], y: [y, y, y, y], q: [-1, 1, 0, 0], n: 2 };
+    if (st.mm >= 0) {
+      P.x[2] = P.x[1] + lab_rdiv(16 * LAB_PW * st.mm * 1000, D); P.x[3] = P.x[2] + len;   // C: 64 bits
+      P.q[2] = like ? 1 : -1; P.q[3] = -P.q[2]; P.n = 4;
+    }
+    for (i = 0; i < P.n; i++) {
+      if (P.q[i] < 0 || P.x[i] > LAB_W * 16) continue;
+      var into = i === 1 || i === 3 ? 180 : 0;                 // the pole's own bar runs that way from it
+      for (j = 0; j < LAB_FLINES; j++) {
+        var a = lab_idiv(360 * (2 * j + 1), 2 * LAB_FLINES), off = (a - into + 360) % 360;
+        if (off <= 30 || off >= 330) continue;                 // into its own bar: hidden under it
+        lab_trace(g, P, P.x[i] + lab_rdiv(24 * lab_cos(a), 16384), y - lab_rdiv(24 * lab_sin(a), 16384));
+      }
+    }
+    g.fill(0, 0, LAB_W, 9, 0); g.fill(0, LAB_H - 9, LAB_W, 9, 0);
+    var x1 = lab_rdiv(P.x[1], 16);
+    lab_bar(g, LAB_PX0, x1, LAB_PAXY, 4);
+    if (P.n === 4) {
+      var x2 = lab_rdiv(P.x[2], 16), x3 = lab_rdiv(P.x[3], 16);
+      lab_bar(g, like ? x3 : x2, like ? x2 : x3, LAB_PAXY, 4);
+      g.line(x1, LAB_PAXY + 8, x2, LAB_PAXY + 8, LAB_MEASURED);  // the gap, measured
+      g.line(x1, LAB_PAXY + 6, x1, LAB_PAXY + 10, LAB_MEASURED);
+      g.line(x2, LAB_PAXY + 6, x2, LAB_PAXY + 10, LAB_MEASURED);
+      // The force on each magnet, from the model, as a fraction of the force at near_mm: apart when like
+      // poles face, together when unlike ones do. From each magnet's middle, at two heights so they never
+      // run over each other.
+      var al = 2 + lab_rdiv(f * 20, 1000);
+      lab_arrow(g, (LAB_PX0 + x1) >> 1, LAB_PAXY - 8, al, like ? -1 : 1, LAB_WHITE);
+      lab_arrow(g, (x2 + x3) >> 1, LAB_PAXY - 12, al, like ? 1 : -1, LAB_WHITE);
+    }
+    lab_draw_mm(g, 0, 62, 'gap ', st.mm);
+  }
+
+  // ---- F coil: the board as a bar magnet facing a coil (D7). The magnet is a point dipole as in the
+  // engine's flux, a^3 / (d^2 + a^2)^1.5 per turn (engine.js fluxPerTurn): its field lines are
+  // r = L sin^2(theta), and the flux inside a line is a / L of the flux at the magnet. Lines are drawn at
+  // equal steps of flux, (2k + 1) / (2 LAB_FLUXK) for k < LAB_FLUXK above and below the axis, so the number
+  // that passes through a coil of radius a at distance d is 2 LAB_FLUXK times that flux, rounded: lit
+  // yellow. As the magnet turns, only its component along the axis puts flux through the coil, so the lines
+  // shrink with cos(angle). The coil radius is drawn LAB_CRAD px: the scale is LAB_CRAD / a px per mm.
+  var LAB_MXC = 24, LAB_CAXY = 39, LAB_CRAD = 10, LAB_FLUXK = 6;
+  // The flux per turn through the coil, times 2^20, at the board's own distance (mm) for radius a (mm/1000).
+  function lab_flux20(mm, a) {                     // C: 64 bits
+    var a2 = lab_fdiv(a * a, 1000000);
+    if (a2 <= 0) return 0;
+    var q = lab_fdiv(a2 * 1048576, mm * mm + a2);
+    return lab_fdiv(q * lab_isqrt(q * 1048576), 1048576);
+  }
+  function lab_draw_coil(st, g) {
+    var a = lab_num(st.kv, 'ca', 0), an = lab_idiv(lab_num(st.kv, 'an', 0), 1000), c = lab_cos(an), k, t, h;
+    var ac = c < 0 ? -c : c, phi = st.mm >= 0 && a > 0 ? lab_flux20(st.mm, a) : 0;
+    for (k = 0; k < LAB_FLUXK; k++) {
+      var L16 = lab_rdiv(16 * LAB_CRAD * ac * 2 * LAB_FLUXK, 16384 * (2 * k + 1));
+      // C mirror: (2k + 1) * 2^34 and 2K * |c| * phi need 64 bits.
+      var col = (2 * k + 1) * 16384 * 1048576 < 2 * LAB_FLUXK * ac * phi ? LAB_YELLOW : LAB_FIELD;
+      for (h = -1; h <= 1; h += 2) {
+        var px = LAB_MXC, py = LAB_CAXY;
+        for (t = 6; t <= 180; t += 6) {
+          var s = lab_sin(t), r16 = lab_rdiv(L16 * s * s, 268435456);
+          var x = LAB_MXC + lab_rdiv(lab_rdiv(r16 * lab_cos(t), 16384), 16), y = LAB_CAXY + h * lab_rdiv(lab_rdiv(r16 * s, 16384), 16);
+          g.line(px, py, x, y, col);
+          px = x; py = y;
+        }
+        // At the top of its loop a line runs back toward the S end: an arrowhead there.
+        var ty = LAB_CAXY + h * lab_rdiv(L16, 16);
+        if (L16 > 0 && ty > 9 && ty < LAB_H - 9) lab_head(g, LAB_MXC, ty, c > 0 ? -16 : 16, 0, col);
+      }
+    }
+    g.fill(0, 0, LAB_W, 9, 0); g.fill(0, LAB_H - 9, LAB_W, 9, 0);
+    // The magnet, turned to its angle: the N half from the centre along (cos an, -sin an), the S half back.
+    var ux = lab_cos(an), uy = -lab_sin(an), W = [0, 0, 0, 0, 0, 0, 0, 0], e, side;
+    for (side = -1; side <= 1; side += 2) {
+      for (e = 0; e < 4; e++) {
+        var tt = side * ((e === 1 || e === 2) ? 7 : 0), ww = e < 2 ? -3 : 3;
+        W[2 * e] = LAB_MXC + lab_rdiv(tt * ux - ww * uy, 16384); W[2 * e + 1] = LAB_CAXY + lab_rdiv(tt * uy + ww * ux, 16384);
+      }
+      var pc = side > 0 ? LAB_POLE_N : LAB_POLE_S;
+      g.tri(W[0], W[1], W[2], W[3], W[4], W[5], pc);
+      g.tri(W[0], W[1], W[4], W[5], W[6], W[7], pc);
+    }
+    if (an === 0 || an === 180) {
+      g.text(an === 0 ? LAB_MXC + 1 : LAB_MXC - 6, LAB_CAXY - 3, 1, 0, 'N');
+      g.text(an === 0 ? LAB_MXC - 6 : LAB_MXC + 1, LAB_CAXY - 3, 1, 0, 'S');
+    }
+    if (st.mm >= 0 && a > 0) {
+      var cx = LAB_MXC + lab_rdiv(st.mm * 1000 * LAB_CRAD, a), fc = lab_num(st.kv, 'fc', 0);   // C: 64 bits
+      g.rrect(cx - 3, LAB_CAXY - LAB_CRAD - 1, 7, 2 * LAB_CRAD + 3, 2, LAB_COPPER);
+      // The pole the coil's near face becomes (Lenz), from the engine's current.
+      if (fc !== 0) {
+        g.fill(cx - 3, LAB_CAXY - LAB_CRAD - 11, 7, 9, 0);
+        g.text(cx - 2, LAB_CAXY - LAB_CRAD - 10, 1, fc > 0 ? LAB_POLE_N : LAB_POLE_S, fc > 0 ? 'N' : 'S');
+      }
+    }
+    // The meter: the engine's current with its sign, on the lights' square-root scale, full at 60 degrees.
+    var nd = lab_clamp(lab_num(st.kv, 'nd', 0), -1000, 1000), na = 90 - lab_idiv(nd * 60, 1000);
+    g.disc(146, 28, 11, 0);
+    for (k = 30; k <= 150; k += 60) g.line(146 + lab_rdiv(8 * lab_cos(k), 16384), 28 - lab_rdiv(8 * lab_sin(k), 16384),
+                                          146 + lab_rdiv(10 * lab_cos(k), 16384), 28 - lab_rdiv(10 * lab_sin(k), 16384), LAB_GLASS);
+    g.line(140, 29, 152, 29, LAB_GLASS);
+    g.line(146, 28, 146 + lab_rdiv(9 * lab_cos(na), 16384), 28 - lab_rdiv(9 * lab_sin(na), 16384), LAB_WHITE);
+    lab_draw_mm(g, 0, 62, 'to coil ', st.mm);
+  }
+
+  // ---- P gas: Boyle's cylinder (D5). The piston's face is where the board's own distance puts it,
+  // V = d / far_mm of the full LAB_GL px (at least near_mm / far_mm), or at the volume sent when the knob is
+  // the piston. The dots are points, all at one speed (u cylinder lengths a second at full volume), in
+  // directions (2i + 1) 180 / n degrees, from places hashed from their number: moved in fixed steps of
+  // LAB_GAS_DT ms on the board's clock, they bounce off the walls and the piston, so the piston is hit
+  // 1 / V times as often in V of the space, by themselves. Each hit flashes on the piston. 1/256 px.
+  var LAB_GX0 = 4, LAB_GY0 = 11, LAB_GY1 = 59, LAB_GL = 120, LAB_GAS_MAX = 24, LAB_GAS_DT = 10, LAB_GAS_CATCH = 50;
+  function lab_gas_face(st) {
+    var fr = lab_num(st.kv, 'fr', 0), nr = lab_num(st.kv, 'nr', 0), i = lab_find(st.kv, 'v');
+    if (i >= 0) return LAB_GX0 * 256 + lab_rdiv(LAB_GL * 256 * lab_clamp(lab_num(st.kv, 'v', 1000), 0, 1000), 1000);
+    if (fr <= 0) return (LAB_GX0 + LAB_GL) * 256;
+    var d = (st.mm < 0 ? LAB_DMAX : st.mm) * 1000;              // the engine counts no reading as 4000 mm
+    d = lab_clamp(d, nr < fr ? nr : fr, fr);
+    return LAB_GX0 * 256 + lab_rdiv(LAB_GL * 256 * d, fr);     // C: 64 bits
+  }
+  function lab_gas_init(st, face, n, now) {
+    var spd = lab_rdiv(lab_num(st.kv, 'u', 0) * LAB_GL * 256 * LAB_GAS_DT, 1000000), i;
+    for (i = 0; i < n; i++) {
+      var h = lab_hash(i + 31), ang = lab_idiv(360 * (2 * i + 1), 2 * n);
+      st.gx[i] = LAB_GX0 * 256 + h % (face - LAB_GX0 * 256 + 1);
+      st.gy[i] = LAB_GY0 * 256 + (h >>> 8) % ((LAB_GY1 - LAB_GY0) * 256 + 1);
+      st.gvx[i] = lab_rdiv(spd * lab_cos(ang), 16384); st.gvy[i] = -lab_rdiv(spd * lab_sin(ang), 16384);
+    }
+    st.gasN = n; st.gasAt = now; st.gasOn = 1;
+  }
+  function lab_gas_step(st, face, H) {
+    var lo = LAB_GX0 * 256, top = LAB_GY0 * 256, bot = LAB_GY1 * 256, i;
+    for (i = 0; i < st.gasN; i++) {
+      var x = st.gx[i] + st.gvx[i], y = st.gy[i] + st.gvy[i];
+      if (x > face) {
+        x = 2 * face - x;
+        if (st.gvx[i] > 0) st.gvx[i] = -st.gvx[i];
+        st.gasHits = (st.gasHits + 1) >>> 0;
+        if (H.n < 8) H.y[H.n++] = y;
+      }
+      if (x < lo) { x = 2 * lo - x; if (st.gvx[i] < 0) st.gvx[i] = -st.gvx[i]; }
+      if (x > face) x = face;
+      if (y < top) { y = 2 * top - y; st.gvy[i] = -st.gvy[i]; }
+      if (y > bot) { y = 2 * bot - y; st.gvy[i] = -st.gvy[i]; }
+      st.gx[i] = x; st.gy[i] = lab_clamp(y, top, bot);
+    }
+  }
+  function lab_draw_gas(st, g, now) {
+    var n = lab_clamp(lab_idiv(lab_num(st.kv, 'n', 0), 1000), 0, LAB_GAS_MAX), face = lab_gas_face(st), i, k;
+    var knob = lab_find(st.kv, 'v') >= 0, pc = knob ? LAB_SET : LAB_MEASURED, dc = lab_col(st.kv, 'c');
+    if (!st.gasOn || n !== st.gasN) lab_gas_init(st, face, n, now);
+    var steps = lab_fdiv((now - st.gasAt) >>> 0, LAB_GAS_DT), H = { y: [0, 0, 0, 0, 0, 0, 0, 0], n: 0 };
+    if (steps > LAB_GAS_CATCH) { st.gasAt = (st.gasAt + (steps - LAB_GAS_CATCH) * LAB_GAS_DT) >>> 0; steps = LAB_GAS_CATCH; }
+    for (k = 0; k < steps; k++) lab_gas_step(st, face, H);
+    st.gasAt = (st.gasAt + steps * LAB_GAS_DT) >>> 0;
+    var xp = face >> 8;
+    g.line(LAB_GX0, LAB_GY0, LAB_GX0 + LAB_GL + 4, LAB_GY0, LAB_GLASS);
+    g.line(LAB_GX0, LAB_GY1, LAB_GX0 + LAB_GL + 4, LAB_GY1, LAB_GLASS);
+    g.line(LAB_GX0, LAB_GY0, LAB_GX0, LAB_GY1, LAB_GLASS);
+    for (i = 0; i < st.gasN; i++)
+      g.fill(lab_clamp(st.gx[i] >> 8, LAB_GX0 + 1, xp - 2), lab_clamp(st.gy[i] >> 8, LAB_GY0 + 1, LAB_GY1 - 2), 2, 2,
+             dc < 0 ? LAB_WHITE : lab_rgb565(dc));
+    g.fill(xp, LAB_GY0 + 1, 2, LAB_GY1 - LAB_GY0 - 1, pc);
+    g.line(xp + 2, (LAB_GY0 + LAB_GY1) >> 1, LAB_W - 1, (LAB_GY0 + LAB_GY1) >> 1, pc);
+    for (i = 0; i < H.n; i++) g.fill(xp - 1, lab_clamp(H.y[i] >> 8, LAB_GY0 + 1, LAB_GY1 - 2), 1, 2, LAB_WHITE);
+    if (!knob) lab_draw_mm(g, 0, 62, 'hand ', st.mm);
+    if (st.gasN > 0) st.anim = 1;
+  }
+
   function lab_draw_text(st, g) {
     g.rrect(4, 5, 26, 70, 3, LAB_WHITE);
     var fill = lab_idiv(st.dlevel * 66, 99);
@@ -509,6 +766,13 @@
     if (st.kind === 'V') {
       if (lab_is(st.kv, 'm', 't')) lab_draw_titration(st, g, now);
       else lab_draw_reagents(st, g, now);
+      lab_draw_lines(st, g);
+    } else if (st.kind === 'F') {
+      if (lab_is(st.kv, 'm', 'pair')) lab_draw_pair(st, g);
+      else if (lab_is(st.kv, 'm', 'coil')) lab_draw_coil(st, g);
+      lab_draw_lines(st, g);
+    } else if (st.kind === 'P') {
+      lab_draw_gas(st, g, now);
       lab_draw_lines(st, g);
     } else {
       lab_draw_text(st, g);
@@ -531,7 +795,9 @@
   // change too small to move a pixel is no change and sends nothing. hl drives the small beaker's surface,
   // which the drawer works out to 1/16 px of its 36 px height; the others are fills over that many px.
   var RES = {
-    V: { hl: 36 * 16, bl: 24, hg: 12, fl: 16, bu: 29, cs: 3 }
+    V: { hl: 36 * 16, bl: 24, hg: 12, fl: 16, bu: 29, cs: 3 },
+    F: { f: 20, an: 1, nd: 60 },                  // force arrow up to 20 px; magnet angle in degrees; needle 60 degrees
+    P: { v: LAB_GL }                              // the piston's place over the cylinder's px
   };
   // The one fixed-point formatter of the wire: up to 3 decimals, no exponent, never NaN or infinite.
   function fixed(x) {
@@ -816,6 +1082,7 @@
     if (g && g !== this.g) { this.g = g; lab_take(this.st, 'g', g.slice(1), now); }
     (events || []).forEach(function (e) { lab_take(this.st, 'e', e.slice(1), now); }, this);
     lab_sense(this.st, Math.round(input.ax * 1000), Math.round(input.ay * 1000), Math.round(input.az * 1000));
+    lab_range(this.st, input.dist == null ? -1 : Math.round(input.dist));
     lab_frame(this.st, now, this.ras);
   };
   // Onto a 160 x 80 canvas (the page scales it 2x with pixelated rendering).
@@ -831,11 +1098,13 @@
 
   root.LabBoardScreen = {
     W: LAB_W, H: LAB_H, RES: RES, fixed: fixed, hex565: hex565, encode: encode, encodeEvent: encodeEvent,
-    newState: lab_new, take: lab_take, sense: lab_sense, frame: lab_frame, tint: lab_tint, rgb565: lab_rgb565,
+    newState: lab_new, take: lab_take, sense: lab_sense, range: lab_range, frame: lab_frame, tint: lab_tint, rgb565: lab_rgb565,
     Recorder: Recorder, Raster: Raster, Mock: Mock,
     // the drawer's geometry, for tests that look at its pixels
     geometry: { lipX: LAB_LIPX, lipY: LAB_LIPY, handH: LAB_HANDH, bx0: LAB_BX0, bx1: LAB_BX1, btop: LAB_BTOP, bbot: LAB_BBOT,
                 tx: LAB_TX, tip: LAB_TIP, fbot: LAB_FBOT, longAxis: LAB_LONG_AXIS, longSign: LAB_LONG_SIGN,
-                glass: LAB_GLASS, shine: LAB_SHINE }
+                glass: LAB_GLASS, shine: LAB_SHINE,
+                mxc: LAB_MXC, caxy: LAB_CAXY, crad: LAB_CRAD, fluxK: LAB_FLUXK, field: LAB_FIELD, yellow: LAB_YELLOW,
+                gx0: LAB_GX0, gy0: LAB_GY0, gy1: LAB_GY1, gl: LAB_GL, measured: LAB_MEASURED, white: LAB_WHITE }
   };
 })(typeof window !== 'undefined' ? window : globalThis);
