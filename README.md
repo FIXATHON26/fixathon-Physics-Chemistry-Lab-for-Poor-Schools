@@ -264,6 +264,9 @@ credentials at hand:
 - **The depth picture on a real board.** It compiles and the page is tested with made-up lines in the firmware's format,
   but no 8 × 8 picture has come from a board yet: whether zone 0 is the top-left as seen
   from behind the board or the picture is mirrored, and whether every `z` line arrives whole.
+  The board sends a picture only when it differs from the last one sent, because the sensor's
+  driver gives no frame number; that a real sensor's noise changes every new frame is assumed,
+  not measured.
 - **In a real browser.** Layout, Web Serial, and the teachers' speech input.
 - **A live Claude request.** The request code follows the SDK's documented shapes and
   its fallback path is tested, but no plan has come back from the API yet.

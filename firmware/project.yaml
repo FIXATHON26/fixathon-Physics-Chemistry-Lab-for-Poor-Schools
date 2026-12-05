@@ -38,6 +38,9 @@ code:
     static unsigned long lab_host_at = 0;             // last output frame from the website
     static bool lab_host_seen = false;
     static bool lab_zones = false;                    // fx token z1: the 8 x 8 depth picture is on
+    static bool lab_zones_skip = false;               // drop the first frame read after switching to 8 x 8
+    static int16_t lab_zones_sent[64];                // the last picture sent
+    static bool lab_zones_any = false;                // whether lab_zones_sent holds a picture
 
     static int lab_nib(char c) {
       if (c >= '0' && c <= '9') return c - '0';
@@ -140,28 +143,39 @@ code:
     }
 
     // The depth picture (fx token z1): a second line, key "z", value = the 64 zone distances
-    // in mm, zone = row * 8 + col, 0 = no reading. The sensor ranges 8 x 8 at 15 Hz, so at
-    // most 15 lines a second, and only once the sensor has switched mode and has a frame.
-    static unsigned long lab_zones_last = 0;
-    if (lab_zones && dist_ok && dist.zoneCount() == 64 && dist.isReady() && millis() - lab_zones_last >= 67) {
-      lab_zones_last = millis();
-      int16_t zb[64];
+    // in mm, zone = row * 8 + col, 0 = no reading. Sent only when the picture changed: the
+    // driver's isReady() stays true once a frame has come and getDistanceGrid() returns the
+    // same frame until the next one, so an unchanged picture is the same frame again (or a
+    // scene that did not change, which the page keeps showing anyway).
+    if (lab_zones && dist_ok && dist.zoneCount() == 64 && dist.isReady()) {
+      int16_t zb[64], zc[64];
       dist.getDistanceGrid(zb);
-      char zl[448];                                   // 68 + 64 x 4 digits + 63 commas + 4 < 448
-      int n = snprintf(zl, sizeof zl, "{\"type\":\"event\",\"payload\":{\"event_type\":\"sensor\",\"key\":\"z\",\"value\":[");
-      for (int k = 0; k < 64; k++) {
-        int d = zb[k];
-        if (d < 0 || d > 4000) d = 0;                 // 32767 = nothing in range: no reading
-        n += snprintf(zl + n, sizeof zl - n, k ? ",%d" : "%d", d);
+      dist.getDistanceGrid(zc);                       // the driver's task writes the grid while we copy
+      bool whole = memcmp(zb, zc, sizeof zb) == 0;    // two equal copies: not caught half-written
+      if (whole && lab_zones_skip) {
+        // Right after the switch the driver sets 64 zones a moment before it clears the old
+        // 4 x 4 data, so the first frame read may be a mix. Drop it; a real frame is read again.
+        lab_zones_skip = false;
+      } else if (whole && (!lab_zones_any || memcmp(zb, lab_zones_sent, sizeof zb) != 0)) {
+        memcpy(lab_zones_sent, zb, sizeof zb);
+        lab_zones_any = true;
+        char zl[448];                                 // 68 + 64 x 4 digits + 63 commas + 4 < 448
+        int n = snprintf(zl, sizeof zl, "{\"type\":\"event\",\"payload\":{\"event_type\":\"sensor\",\"key\":\"z\",\"value\":[");
+        for (int k = 0; k < 64; k++) {
+          int d = zb[k];
+          if (d < 0 || d > 4000) d = 0;               // 32767 = nothing in range: no reading
+          n += snprintf(zl + n, sizeof zl - n, k ? ",%d" : "%d", d);
+        }
+        n += snprintf(zl + n, sizeof zl - n, "]}}\n");
+        // Up to 391 bytes, several USB packets: the project's 5 ms TX timeout
+        // (atech_tx_timeout_ms) could cut it while the laptop is slow to read, and a cut line
+        // is lost. Give this one line 50 ms, as the SDK's camera module does for its frames,
+        // then put the project's timeout back. If the page closed without sending z0, each
+        // new picture can wait up to those 50 ms.
+        Serial.setTxTimeoutMs(50);
+        Serial.write((const uint8_t *)zl, n);
+        Serial.setTxTimeoutMs(atech_tx_timeout_ms);
       }
-      n += snprintf(zl + n, sizeof zl - n, "]}}\n");
-      // Up to 391 bytes, several USB packets: the project's 5 ms TX timeout
-      // (atech_tx_timeout_ms) could cut it while the laptop is slow to read, and a cut line
-      // is lost. Give this one line 50 ms, as the SDK's camera module does for its frames,
-      // then put the project's timeout back. With no program reading, that costs 50 ms once.
-      Serial.setTxTimeoutMs(50);
-      Serial.write((const uint8_t *)zl, n);
-      Serial.setTxTimeoutMs(atech_tx_timeout_ms);
     }
 
     // One action carries a whole output frame: tokens separated by ';'.
@@ -170,7 +184,7 @@ code:
     //   b<n><RRGGBB> light of button n (1-2)      v<0..1>     speaker volume
     //   d<RRGGBB><LL>|<title>|<big line>|<note>   the small screen: vessel colour,
     //                vessel level 00..99, three lines of plain text (no ; or |)
-    //   z1 / z0      the depth picture on (8 x 8 zones, 15 Hz, a "z" line) / off (4 x 4, 30 Hz)
+    //   z1 / z0      the depth picture on (8 x 8 zones, 15 Hz, a "z" line when it changes) / off (4 x 4, 30 Hz)
     if (atech_action == "fx") {
       lab_host_at = millis();
       lab_host_seen = true;
@@ -202,6 +216,7 @@ code:
           bool on = a.toInt() == 1;
           if (on != lab_zones) {                      // a mode change restarts the sensor: only on a change
             lab_zones = on;
+            lab_zones_skip = on; lab_zones_any = false;
             if (dist_ok) dist.setGridMode(on ? VL53L5CX_Sensor::GRID_8X8 : VL53L5CX_Sensor::GRID_4X4);
           }
         } else if (c == 'v') {

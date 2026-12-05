@@ -1397,6 +1397,37 @@ def test_page_reads_the_depth_picture_from_the_board():
     assert shown == {"Nearest zone": "200", "Zones with no reading": "2", "Zones nearer than the wall": "9"}, shown
 
 
+def test_a_board_that_restarts_is_asked_for_the_depth_picture_again():
+    """A restarted board is back in 4 x 4 with its lights off: the page sends z1 and the rest
+    again, and does not keep showing the picture from before the restart."""
+    c, pump, load = _page()
+    c.eval("fire('connect', 'click')")
+    pump()
+    load("depth")
+    z_line = json.dumps({"type": "event", "payload": {"event_type": "sensor", "key": "z", "value": _depth_frame()}}) + "\n"
+
+    def s_line(ms):
+        return json.dumps({"type": "event", "payload": {"event_type": "sensor", "key": "s",
+                                                         "value": [200, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, ms]}}) + "\n"
+
+    def z_sent():
+        return sum(1 for line in json.loads(c.eval("JSON.stringify(SENT)")) for tok in json.loads(line)["value"].split(";") if tok == "z1")
+
+    for k in range(5):
+        c.eval("feed(%s); feed(%s)" % (json.dumps(s_line(5000 + 33 * k)), json.dumps(z_line)))
+        pump()
+        c.eval("frames(1)")
+        pump()
+    assert _shown_reads(c)["Nearest zone"] == "200" and z_sent() == 1
+    for k in range(5):                                   # the board restarted: its clock starts again, no z lines
+        c.eval("feed(%s)" % json.dumps(s_line(50 + 33 * k)))
+        pump()
+        c.eval("frames(1)")
+        pump()
+    assert z_sent() == 2
+    assert _shown_reads(c).get("Nearest zone") != "200", _shown_reads(c)
+
+
 def test_page_simulates_a_depth_picture_that_follows_the_sliders():
     c, pump, load = _page()
     load("depth")

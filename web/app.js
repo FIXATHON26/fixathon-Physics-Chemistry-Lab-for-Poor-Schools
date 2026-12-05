@@ -87,7 +87,7 @@
 
   // --------------------------------------------------------------- board
   var board = { port: null, reader: null, writer: null, connected: false, last: null, knob0: 0,
-                busy: false, busyAt: 0, sent: {}, warned: false, link: null, zones: null, zonesAt: 0 };
+                busy: false, busyAt: 0, sent: {}, warned: false, link: null, zones: null };
   var enc = new TextEncoder();
 
   // What the page knows about the line from the board: its clock, when lines arrived, and whether
@@ -190,6 +190,7 @@
       if (L.raw != null && step === 0) return;                              // the same line twice
       if (step >= UINT32 / 2) {                                             // the clock went backwards: the board restarted
         L = board.link = newLink(); board.last = null; eng.restartTiming(); step = 0;
+        board.sent = {}; board.zones = null;                                // it forgot the lights, the motor, the depth picture
       }
       var first = L.raw == null, devGap = step / 1000, hostGap = first ? 0 : at - L.host;
       L.raw = v[13]; L.dev += devGap; L.host = at;
@@ -209,7 +210,7 @@
                      mask: v[8], presses: [v[9], v[10], v[11]], dev: L.dev };
       if (firstLive) board.knob0 = v[7];
     } else if (m.type === 'event' && p.key === 'z' && Array.isArray(p.value) && p.value.length === 64) {
-      board.zones = p.value; board.zonesAt = performance.now() / 1000;      // the depth picture, 0 = no reading
+      board.zones = p.value;               // the depth picture, 0 = no reading; the board sends it only when it changes
     }
   }
 
@@ -368,7 +369,7 @@
       r.knob = L.knob - board.knob0 + sim.knob;
       r.down = sim.down.map(function (d, i) { return d || !!(L.mask & (1 << i)); });
       r.presses = sim.presses.map(function (n, i) { return n + L.presses[i]; });
-      if (board.zones && now - board.zonesAt < 1) r.zones = board.zones;   // a picture older than 1 s is gone
+      if (board.zones) r.zones = board.zones;
     } else {
       r = simInputs(now);
       r.knob = sim.knob; r.down = sim.down.slice(); r.presses = sim.presses.slice();

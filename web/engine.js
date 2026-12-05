@@ -832,7 +832,6 @@
     if (!Z) {
       O.read('Nearest zone', 'no depth picture yet', '', null, 'measured');
       O.screen('Depth picture', '--', 'waiting for the board');
-      if (F.g.since > 3 && !O.msg) O.msg = 'No depth picture from the board yet. Is its firmware up to date? (atech upload firmware)';
       O.show('depth_image', { zones: null });
       return;
     }
@@ -845,7 +844,7 @@
     var split = depthSplit(Z);
     function k(d) { return hi > lo ? (hi - d) / (hi - lo) : 1; }
     // The light grid: the picture shrunk to 3 x 3, each pixel the nearest zone of its block
-    // (blocks of 3, 3 and 2 zones a side), as the sensor itself shrinks its grid.
+    // (8 zones a side do not split evenly in 3: blocks of 3, 3 and 2 zones).
     for (var cell = 0; cell < 9; cell++) {
       var best = null;
       for (i = 0; i < 64; i++) {

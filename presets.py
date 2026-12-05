@@ -359,13 +359,13 @@ PRESETS = [
         [("distance", "The 64 distances of the depth picture")],
         [("depth_image", "always", {}, "the 8 x 8 picture with the mm in each zone, nearer = brighter")],
         ["Measure from the sensor to the wall with the ruler. Find the zone in the middle of the picture: does it "
-         "agree? Do the zones at the corners read the same, or a little more?",
+         "agree? Do the zones at the corners read the same as the middle?",
          "Hold a flat hand 20 cm in front of the sensor, then a fist, then two fingers. Which zones change each "
          "time? Count the zones in front of the wall.",
          "Stand a book 30 cm in front of the sensor and put the eraser behind it. Can the sensor see the eraser? "
          "Move the eraser out from behind the book.",
-         "Hold the dark cloth in front of the sensor, then the mirror tilted at an angle. Which zones show no "
-         "reading (grey with a cross)?",
+         "Hold the dark cloth in front of the sensor, then the mirror tilted at an angle. Does the picture "
+         "change? Do any zones show no reading (grey with a cross)?",
          "Guessing game: one student holds a shape the group cannot see (a cup, a box, a hand making a letter). "
          "The others look only at the picture and guess what it is."],
         "The sensor sends out pulses of invisible infrared light and times how long they take to come back: "

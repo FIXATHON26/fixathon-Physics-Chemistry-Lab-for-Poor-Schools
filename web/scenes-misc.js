@@ -841,7 +841,7 @@
     U.text(g, 'No reading', rx, 210, 13, DIM, 'left', true);
     U.text(g, Z ? s.none + ' zones' : '--', rx, 236, 24, INK, 'left', true);
 
-    U.hint(g, W, H, !Z ? 'Connect the board: its distance sensor sends the picture 15 times a second' :
+    U.hint(g, W, H, !Z ? 'No picture from the board yet. If none comes, its firmware is older than this page: atech upload firmware' :
       s.sim ? 'Simulated: the Distance slider moves the wall, the two Tilt sliders move a ball in front of it' :
       'Each square is one zone: the distance to the nearest surface in that direction');
   };
