@@ -10,6 +10,7 @@ import json
 import math
 import re
 import shutil
+import subprocess
 import sys
 import tempfile
 from pathlib import Path
@@ -48,7 +49,8 @@ function run(planJson, secs, scriptSrc) {
     out.clicks += O.clicks; out.beeps += O.beeps.length; if (O.tone) out.tones++;
     if (O.msg && out.msgs.indexOf(O.msg) < 0) out.msgs.push(O.msg);
     out.frames.push({t: t, vib: O.vib, px: O.px[4].slice(), sum: O.px.reduce(function (a, p) { return a + p[0] + p[1] + p[2]; }, 0),
-                     reads: O.reads, tone: O.tone, scene: O.scene && O.scene.kind === 'pour' ? O.scene : null, lcd: O.lcd, grid: O.px, plots: O.plots, msg: O.msg, ring: O.ring, btn: O.btn});
+                     reads: O.reads, tone: O.tone, scene: O.scene && O.scene.kind === 'pour' ? O.scene : null, lcd: O.lcd, grid: O.px, plots: O.plots, msg: O.msg, ring: O.ring, btn: O.btn,
+                     pic: O.pic, events: O.events});
   }
   return JSON.stringify(out);
 }
@@ -127,7 +129,8 @@ def test_force_grows_as_the_wall_gets_nearer():
     def vib(mm):
         return run(one("force_field"), 1, STILL % (mm, 0, 0))["frames"][-1]["vib"]
     assert vib(60) > vib(120) > vib(300) > 0
-    assert vib(600) == 0
+    # Beyond far_mm the inverse square goes on (D6: one pole model, no cutoff); it was 0 there before.
+    assert abs(vib(600) - (40 / 600) ** 2) < 1e-9
     assert abs(vib(80) / vib(160) - 4) < 0.01          # inverse square
 
 
@@ -157,9 +160,12 @@ def test_a_second_board_pointed_at_this_one_is_a_magnet():
     }"""
     f = run(presets.BY_ID["magnet"] and server.normalize_plan(presets.BY_ID["magnet"]), 12, script)["frames"]
     at = lambda t: next(x for x in f if x["t"] >= t)
-    assert at(1)["vib"] == 0                                    # far apart: no force
+    # Far apart the force is small, not nothing: the pole model's 1/d^2 has no end at far_mm (D6; this
+    # asserted 0 beyond far_mm before).
+    mm = lambda t: 1000 - t / 6 * 950 if t < 6 else 50 + (t - 6) / 6 * 950
+    assert abs(at(1)["vib"] - (100 / mm(at(1)["t"])) ** 2) < 0.002
     assert 0 < at(4.5)["vib"] < at(5.2)["vib"] < at(5.9)["vib"]  # nearer and nearer
-    assert at(5.9)["vib"] > 0.5 and at(11.5)["vib"] == 0
+    assert at(5.9)["vib"] > 0.5 and at(11.5)["vib"] < at(1)["vib"]
 
 
 def test_flame_default_is_red_and_yellow_and_reagent_recolours_it():
@@ -184,7 +190,9 @@ POUR = """function (t) {
 def test_reagents_pick_shake_and_pour():
     # A (liquid) at 0.5 s, poured 1-4 s; B (crystals) at 5 s, tilted at once 5.5-6.5 s (nothing
     # pours), shaken 7-9 s, poured 9.5-12.5 s; then hands empty and a hard shake 14-15 s.
-    tilt = "(t > 1 && t < 4) || (t > 5.5 && t < 6.5) || (t > 9.5 && t < 12.5) ? 80 : 0"
+    # Tipped past level (100 degrees): the pour follows the beaker's shape, and below 90 degrees a
+    # real beaker keeps what is under its lip (test_reagents_a_tipped_beaker_keeps_what_is_below_the_lip).
+    tilt = "(t > 1 && t < 4) || (t > 5.5 && t < 6.5) || (t > 9.5 && t < 12.5) ? 100 : 0"
     shake = "(t > 7 && t < 9) || (t > 14 && t < 15)"
     r = run(one("reagents"), 16, POUR % (tilt, shake, "t > 0.5 ? 1 : 0", "t > 5 ? 1 : 0"))
     at = lambda t: next(f for f in r["frames"] if f["t"] >= t)
@@ -265,7 +273,7 @@ def _work(plan: dict, steps: list) -> list:
         checks.append(t)
     script = """function (t) {
       var P = %s, T = %s, S = %s, inn = function (w) { return w.some(function (x) { return t > x[0] && t < x[1]; }); };
-      var tilt = inn(T) ? 80 : 0, shake = inn(S), a = tilt * Math.PI / 180;
+      var tilt = inn(T) ? 100 : 0, shake = inn(S), a = tilt * Math.PI / 180;   // past level: it all pours
       return {az: shake ? 1 + 1.2 * Math.sin(t * 40) : Math.cos(a), ay: shake ? 0 : Math.sin(a),
               ax: shake ? Math.sin(t * 37) : 0, down: [false, false, false],
               presses: P.map(function (q) { return q.filter(function (x) { return x <= t; }).length; })};
@@ -310,8 +318,10 @@ def test_titration_by_tilting_the_burette_drops_swirl_and_a_verdict():
     r = run(one("titration"), 46, script % (tilt, "t > 10 && t < 11"))
     f = r["frames"]
     v = lambda t: val(at(f, t), "Titrant added")
-    assert abs(v(9.99) - 15) < 0.2                                     # full tilt: a stream of 1.5 mL/s
-    assert val(at(f, 5), "Tap") == "stream" and val(at(f, 20), "Tap") == "drop by drop"
+    assert abs(v(9.99) - 15) < 0.2                                     # full tilt: 1.5 mL/s
+    # 1.5 mL/s is 30 drops a second, still apart (a stream from LabEngine.STREAM_RATE, 32.8 a second:
+    # test_titration_drops_run_into_a_stream_once_they_touch); this test said "stream" at 0.6 mL/s before.
+    assert val(at(f, 5), "Tap") == "drop by drop" and val(at(f, 20), "Tap") == "drop by drop"
     slow = (v(30) - v(20)) / 10
     assert 0.2 < slow < 0.5                                            # 50 degrees: (30/60)^2 x 1.5 = 0.375 mL/s
     assert r["clicks"] > 100                                           # every drop clicks
@@ -471,6 +481,932 @@ def test_titration_magnified_particles_do_not_cover_each_other():
                 for b in parts[j]:
                     d = ((a[0] - b[0]) ** 2 + (a[1] - b[1]) ** 2) ** 0.5
                     assert d >= a[2] + b[2], (i, j, round(d, 2), round(a[2] + b[2], 2))
+
+
+# ---- pouring from the beaker's shape (D3) and the board's picture of it ----
+# The small beaker in the hand is a 100 mL low-form beaker, 50 mm across and 70 mm high (ISO 3819);
+# full is its 100 mL. In the side view the liquid's area is conserved as it tips: it reaches the lip at
+# tan = 2 h (1 - l) / w while the surface meets both walls (l >= 1/2), at tan = h / (2 l w) once it
+# meets the base.
+BEAKER_W, BEAKER_H, BEAKER_ML = 50, 70, 100
+BEAKER_FULL = BEAKER_ML * 1000 / (math.pi * BEAKER_W ** 2 / 4 * BEAKER_H)
+
+
+def _onset(l: float, aspect: float = BEAKER_W / BEAKER_H) -> float:
+    """The tilt in degrees at which a straight-walled vessel filled to l of its height starts to pour."""
+    t = 2 * (1 - l) / aspect if l >= 0.5 else 1 / (2 * l * aspect)
+    return math.degrees(math.atan(t))
+
+
+def _kept(deg: float) -> float:
+    """What stays in the hand's beaker tipped by deg, in full beakers."""
+    t, a = math.tan(math.radians(deg)), BEAKER_W / BEAKER_H
+    return (1 - t * a / 2 if t * a <= 1 else 1 / (2 * a * t)) / BEAKER_FULL
+
+
+def test_reagents_pour_starts_where_the_surface_reaches_the_lip():
+    full = _onset(BEAKER_FULL)                                   # 37.3 degrees for a full beaker
+    for tilt, pours in ((full - 1, False), (full + 1, True)):
+        r = run(one("reagents"), 3, POUR % ("t > 0.5 ? %r : 0" % tilt, "false", "t > 0.2 ? 1 : 0", "0"))
+        level = r["frames"][-1]["scene"]["hand"]["level"]
+        assert (level < 1) == pours, (tilt, level)
+        assert (r["frames"][-1]["pic"]["fields"]["sg"]) is True     # the board's stream gate is open either way
+
+
+def test_reagents_a_tipped_beaker_keeps_what_is_below_the_lip():
+    for tilt in (45, 60):                                        # the surface meets the far wall / the base
+        r = run(one("reagents"), 16, POUR % ("t > 0.5 ? %d : 0" % tilt, "false", "t > 0.2 ? 1 : 0", "0"))
+        levels = [f["scene"]["hand"]["level"] for f in r["frames"] if f["scene"]["hand"]]
+        assert min(levels) >= _kept(tilt) - 1e-9 and abs(levels[-1] - _kept(tilt)) < 1e-3, (tilt, levels[-1], _kept(tilt))
+
+
+def test_reagents_lights_show_the_hand_below_and_the_big_beaker_on_top():
+    grid = run(one("reagents"), 1, POUR % ("0", "false", "t > 0.2 ? 1 : 0", "0"))["frames"][-1]["grid"]
+    assert all(grid[i][0] > grid[i][2] for i in range(3, 9))     # A (red) in hand: the bottom two rows
+    assert all(grid[i][2] > grid[i][0] for i in range(3))        # the big beaker's light-blue water on top
+
+
+def test_titration_drops_run_into_a_stream_once_they_touch():
+    # A 0.05 mL drop is d = (6 V / pi)^(1/3) mm across; drops leaving the tip from rest 1/r apart are
+    # g / (2 r^2) apart, so they touch from r = sqrt(g / (2 d)) drops a second. At 3 mL/s tipped right over
+    # the tap gives 3 k^2 mL/s with k = (tilt - 20) / 60: the stream starts at this tilt.
+    d = (6 * 0.05 * 1000 / math.pi) ** (1 / 3)
+    k = math.sqrt(math.sqrt(9810 / (2 * d)) * 0.05 / 3)
+    edge = 20 + 60 * k                                           # 64.3 degrees
+    for tilt, tap in ((edge - 2, "drop by drop"), (edge + 2, "stream")):
+        f = run(one("titration", tilt_ml_per_s=3), 1, TI_SCRIPT % (tilt, 0))["frames"][-1]
+        assert val(f, "Tap") == tap, (tilt, val(f, "Tap"))
+        assert f["pic"]["fields"]["sw"] == (tap == "stream")         # the board draws drops only while apart
+
+
+def test_titration_spot_shows_the_titrant_s_own_ph():
+    c = ctx()
+    color = lambda ph: json.loads(c.eval("JSON.stringify(LabEngine.indicatorColor('universal', %r))" % ph))
+    for analyte, molar, ph in (("acid", 0.1, 13), ("base", 0.01, 2)):   # a strong base 14 + log10 c, an acid -log10 c
+        f = run(one("titration", indicator="universal", analyte=analyte, titrant_molar=molar), 1, TI_SCRIPT % (0, 0))
+        cc = f["frames"][-1]["pic"]["fields"]["cc"]
+        assert cc == color(ph) and cc != color(12.5 if analyte == "acid" else 1.5), (analyte, cc)
+
+
+def test_titration_burette_is_drawn_in_the_titrant_s_colour_and_the_flask_lights_round_the_spot():
+    past = run(one("titration"), 4, TI_SCRIPT % (0, "Math.min(27, Math.floor(t * 10))"))["frames"][-1]
+    pic = past["pic"]["fields"]
+    assert pic["bc"][0] > pic["bc"][1] + 40                      # past the endpoint the flask is pink ...
+    assert pic["tc"] == [85, 96, 106]                            # ... the titrant (NaOH) stays colourless
+    # The patch where drops land is pink in the middle light; the flask all round is not.
+    patchy = run(one("titration"), 2, TI_SCRIPT % ("60", 0))["frames"][-1]["grid"]
+    assert patchy[4][0] > patchy[4][1] + 40
+    assert all(max(patchy[i]) - min(patchy[i]) < 30 for i in (0, 2, 6, 8))
+
+
+# The board's screen drawn by web/boardscreen.js into a 160 x 80 RGB565 canvas, as the page's copy does.
+SCREEN = """
+function screenShot(g, samplesJson, now) {
+  var st = LabBoardScreen.newState(), r = new LabBoardScreen.Raster(), samples = JSON.parse(samplesJson);
+  LabBoardScreen.take(st, 'g', g.slice(1), 0);
+  samples.forEach(function (a) { LabBoardScreen.sense(st, a[0], a[1], a[2]); });
+  LabBoardScreen.frame(st, now, r);
+  return JSON.stringify({buf: Array.from(r.buf), geo: LabBoardScreen.geometry, side: st.side});
+}
+"""
+
+
+def _screen_ctx() -> quickjs.Context:
+    c = quickjs.Context()
+    c.eval((LAB / "web" / "boardscreen.js").read_text())
+    c.eval(SCREEN)
+    return c
+
+
+def _shot(c, g: str, tilt: float = 0, samples=None, now: int = 1000):
+    """The screen for picture token g with the board tipped by tilt along the long axis: pixel(x, y) as 8-bit RGB."""
+    a = math.radians(tilt)
+    samples = samples or [[0, round(1000 * math.sin(a)), round(1000 * math.cos(a))]]
+    r = json.loads(c.eval("screenShot")(g, json.dumps(samples), now))
+
+    def px(x, y):
+        v = r["buf"][y * 160 + x]
+        return ((v >> 11) << 3 | (v >> 13), ((v >> 5) & 63) << 2 | ((v >> 9) & 3), (v & 31) << 3 | ((v & 31) >> 2))
+    return px, r["geo"], r["side"]
+
+
+def _tint(rgb: str):
+    """A liquid's fill on the screen: its colour with the grey taken out, at RGB565 (boardscreen.js lab_tint)."""
+    c = [int(rgb[i:i + 2], 16) for i in (0, 2, 4)]
+    mx, s = max(c), max(c) - min(c)
+    r, g, b = (v * s // mx for v in c)
+    r, g, b = r >> 3, g >> 2, b >> 3
+    return (r << 3 | r >> 2, g << 2 | g >> 4, b << 3 | b >> 2)
+
+
+HAND_PIC = "gV,m=r,ha=0.714,hl=%s,hc=%s,hm=liquid,sg=%d,bc=2962ff,bl=%s,fx=none|uA"
+
+
+def test_board_screen_liquid_fills_each_beaker_up_to_its_level_in_its_colour():
+    c = _screen_ctx()
+    for level in (0.25, 0.5, 0.75):
+        px, geo, _ = _shot(c, HAND_PIC % (level, "ff2d95", 0, level))
+        x = geo["lipX"] - round(geo["handH"] * 0.714) // 2                # down the middle of the hand's beaker
+        surface = geo["lipY"] + geo["handH"] - round(level * geo["handH"])
+        rows = [y for y in range(80) if px(x, y) == _tint("ff2d95")]
+        assert rows and abs(min(rows) - 1 - surface) <= 1 and rows == list(range(min(rows), max(rows) + 1)), (level, rows)
+        assert px(x, min(rows) - 1) != (0, 0, 0) and px(x, min(rows) - 3) == (0, 0, 0)   # the surface's highlight, air above
+        bx = (geo["bx0"] + geo["bx1"]) // 2                                # and the big beaker, filled over 24 px
+        big = [y for y in range(80) if px(bx, y) == _tint("2962ff")]
+        assert abs(len(big) + 1 - round(level * (geo["bbot"] - geo["btop"] - 1))) <= 1, (level, len(big))
+
+
+def test_board_screen_streams_only_while_the_surface_is_over_the_lip():
+    c = _screen_ctx()
+
+    def stream(level, tilt, gate=1):
+        px, geo, _ = _shot(c, HAND_PIC % (level, "ff2d95", gate, 0.3), tilt)
+        # between the lip and the big beaker's wall nothing but a stream is ever drawn
+        return any(px(x, y) != (0, 0, 0) for x in range(geo["lipX"] + 1, geo["bx0"]) for y in range(geo["lipY"] - 4, geo["btop"]))
+    for level in (0.3, 0.5, BEAKER_FULL, 0.9):
+        edge = _onset(level, 0.714)
+        for tilt in range(0, 90, 2):
+            if abs(tilt - edge) >= 1.5:                                    # the board's tilt is in whole degrees
+                assert stream(level, tilt) == (tilt > edge), (level, tilt, edge)
+    assert not stream(0.95, 0)                                             # a flat board never pours, however full
+    assert not stream(0.9, 80, gate=0)                                     # nor while the page's gate is shut (shaking)
+
+
+def test_board_screen_draws_a_colourless_liquid_as_an_outline_not_a_grey_fill():
+    c = _screen_ctx()
+    px, geo, _ = _shot(c, HAND_PIC % (0.6, "e8f4ff", 0, 0.5))           # the presets' clear acid
+    w = round(geo["handH"] * 0.714)
+    x, y = geo["lipX"] - w // 2, geo["lipY"] + geo["handH"] - 4          # inside the liquid
+    clear = (0x55, 0x60, 0x6a)                                           # engine.js CLEAR: "colourless" on an LED
+    assert px(x, y) == _tint("e8f4ff") and sum(px(x, y)) < sum(clear)   # its faint tint only: no grey fill
+    surface = geo["lipY"] + geo["handH"] - round(0.6 * geo["handH"])
+    assert any(sum(px(x, s)) > sum(clear) for s in range(surface - 1, surface + 2))   # the surface's highlight
+    assert sum(px(geo["lipX"] - w, y)) > sum(clear) and sum(px(geo["lipX"], y)) > sum(clear)   # and the glass round it
+
+
+def test_board_screen_tips_to_the_side_gravity_shows_beyond_the_scatter_at_rest():
+    c = _screen_ctx()
+    still = [[0, (-2, 2)[i % 2], 1000] for i in range(48)]               # at rest: +-2 mg of scatter
+    g = HAND_PIC % (0.5, "ff2d95", 1, 0.3)
+    assert _shot(c, g, samples=still)[2] == 1
+    assert _shot(c, g, samples=still + [[0, -5, 1000]])[2] == 1          # within the scatter: the side is held
+    assert _shot(c, g, samples=still + [[0, -60, 1000]])[2] == -1        # beyond it: it tips the other way
+    assert _shot(c, g, samples=still + [[0, -60, 1000], [0, 0, 1000]])[2] == -1   # and stays there when flat
+
+
+# ---- the F and P pictures mean what the engine says (D5, D6, D7) ----
+DRAW_PIC = """
+function drawPic(picJson, mm, nowsJson) {
+  var B = LabBoardScreen, st = B.newState(), rec = null, nows = JSON.parse(nowsJson);
+  B.take(st, 'g', B.encode(JSON.parse(picJson)).slice(1), nows[0]);
+  B.sense(st, 0, 0, 1000); B.range(st, mm);
+  nows.forEach(function (t) { rec = new B.Recorder(); B.frame(st, t, rec); });
+  return JSON.stringify({ops: rec.ops, hits: st.gasHits, geo: B.geometry});
+}
+"""
+
+
+def _draw_pic(pic: dict, mm: int, nows=(0,)) -> dict:
+    """The display list of the last frame the page's copy of the board draws for the engine's picture."""
+    assert pic, "the engine gave no picture"
+    c = _screen_ctx()
+    c.eval(DRAW_PIC)
+    return json.loads(c.eval("drawPic")(json.dumps(pic), mm, json.dumps(list(nows))))
+
+
+def _net_crossings(ops, colours, x, y0, y1) -> int:
+    """Field-line segments in these colours crossing the vertical x between y0 and y1, + left to right."""
+    n = 0
+    for op in ops:
+        if op[0] != "line" or op[5] not in colours or (op[1] < x) == (op[3] < x):
+            continue
+        y = op[2] + (op[4] - op[2]) * (x - op[1]) / (op[3] - op[1])
+        if y0 < y < y1:
+            n += 1 if op[3] > op[1] else -1
+    return n
+
+
+def test_induction_board_screen_lines_through_the_coil_follow_the_engine_s_flux():
+    plan = server.normalize_plan(presets.BY_ID["induction"])
+    flip = "function (t) { return {az: 1, dist: %d, knob: 0, presses: [t > 1 ? 1 : 0, 0, 0]}; }"
+    seen = set()
+    for mm, script in ((25, STILL % (25, 0, 0)), (40, STILL % (40, 0, 0)), (60, STILL % (60, 0, 0)), (110, STILL % (110, 0, 0)),
+                       (35, flip % 35), (400, STILL % (400, 0, 0))):
+        f = run(plan, 2.5, script)["frames"][-1]
+        phi = abs(val(f, "Flux through the coil") / val(f, "Coil turns"))              # the engine's flux per turn
+        d = _draw_pic(f["pic"], mm)
+        geo, K = d["geo"], d["geo"]["fluxK"]
+        assert min(abs(phi * 2 * K - (2 * k + 1)) for k in range(K)) > 0.05, (mm, phi)   # not at a line's edge
+        want = 2 * sum(1 for k in range(K) if (2 * k + 1) / (2 * K) < phi)            # lines at equal steps of flux
+        cx = geo["mxc"] + mm * geo["crad"] / 40                                       # the coil's plane, its radius 40 mm
+        y0, y1 = geo["caxy"] - geo["crad"], geo["caxy"] + geo["crad"]
+        drawn = _net_crossings(d["ops"], (geo["field"], geo["yellow"]), cx, y0, y1)
+        lit = _net_crossings(d["ops"], (geo["yellow"],), cx, y0, y1)
+        # every line leaves the magnet once: those lit yellow are exactly the ones through the coil
+        yellow = sum(1 for op in d["ops"] if op[0] == "line" and op[5] == geo["yellow"] and op[1:3] == [geo["mxc"], geo["caxy"]]
+                     and op[3:5] != op[1:3])
+        assert drawn == want == lit == yellow, (mm, phi, want, drawn, lit, yellow)
+        seen.add(want)
+    assert len(seen) >= 3 and 0 in seen                                               # none far away, more and more near
+
+
+def test_boyle_board_screen_piston_follows_the_board_s_own_distance():
+    plan = server.normalize_plan(presets.BY_ID["boyle"])
+    pic = run(plan, 0.5, STILL % (300, 0, 0))["frames"][-1]["pic"]
+    far = pic["fields"]["fr"]
+    for mm in (400, 300, 200, 100, 50):
+        d = _draw_pic(pic, mm)
+        geo = d["geo"]
+        piston = [op for op in d["ops"] if op[0] == "fill" and op[3:5] == [2, geo["gy1"] - geo["gy0"] - 1]]
+        assert len(piston) == 1 and piston[0][5] == geo["measured"], piston                 # measured: the board's own reading
+        assert piston[0][1] == geo["gx0"] + int(geo["gl"] * mm / far), (mm, piston[0][1])   # V = d / far of the cylinder
+        assert any(op[0] == "text" and op[5] == "hand %d mm" % mm for op in d["ops"])
+
+
+def test_boyle_pressure_times_distance_stays_the_same():
+    plan = server.normalize_plan(presets.BY_ID["boyle"])
+    near, far = (plan["effects"][0]["params"][k] for k in ("near_mm", "far_mm"))
+    for mm in range(int(near), int(far) + 1, 25):
+        P = val(run(plan, 0.2, STILL % (mm, 0, 0))["frames"][-1], "Pressure")
+        assert abs(P * mm - far) <= P * 1, (mm, P)                          # within one 1 mm step of the sensor
+    assert val(run(plan, 0.2, STILL % (int(near) // 2, 0, 0))["frames"][-1], "Pressure") == far / near   # the piston stops at near
+
+
+def test_boyle_board_screen_dots_hit_the_piston_as_often_as_the_volume_allows():
+    plan = server.normalize_plan(presets.BY_ID["boyle"])
+    pic = run(plan, 0.5, STILL % (300, 0, 0))["frames"][-1]["pic"]
+    n, u, far = pic["fields"]["n"], pic["fields"]["u"], pic["fields"]["fr"]
+    rate = u * sum(abs(math.cos(math.radians(int(360 * (2 * i + 1) / (2 * n))))) for i in range(n)) / 2   # at V = 1, a second
+    secs = 30
+    for mm in (400, 200, 100):
+        hits = _draw_pic(pic, mm, range(0, secs * 1000 + 1, 33))["hits"]
+        # Each dot's hits are its crossings, so the count can be off by one per dot, no more.
+        assert abs(hits - rate * secs * far / mm) <= n, (mm, hits, rate * secs * far / mm)
+
+
+SEEDED = "(function () { var s = 12345; Math.random = function () { s = (s * 1103515245 + 12345) %% 2147483648; return s / 2147483648; }; })();"
+
+
+def test_boyle_clicks_come_as_often_as_the_drawn_dots_hit_the_piston():
+    plan = server.normalize_plan(presets.BY_ID["boyle"])
+    c = ctx()
+    c.eval(SEEDED % ())
+    secs = 120
+    for mm in (400, 100):
+        r = json.loads(c.eval("run")(json.dumps(plan), secs, STILL % (mm, 0, 0)))
+        pic = r["frames"][-1]["pic"]["fields"]
+        rate = pic["u"] * sum(abs(math.cos(math.radians(int(360 * (2 * i + 1) / (2 * pic["n"]))))) for i in range(pic["n"])) / 2
+        want = rate * pic["fr"] / mm * secs                                  # the dots' hits on the piston (test above)
+        assert abs(r["clicks"] - want) < 5 * math.sqrt(want), (mm, r["clicks"], want)   # a Poisson count: 5 sd
+
+
+def test_boyle_lights_fill_from_one_atmosphere_to_the_highest_pressure():
+    plan = server.normalize_plan(presets.BY_ID["boyle"])
+    near, far = (plan["effects"][0]["params"][k] for k in ("near_mm", "far_mm"))
+    lit = lambda mm: sum(1 for p in run(plan, 0.3, STILL % (mm, 0, 0))["frames"][-1]["grid"] if max(p) > 0)
+    assert lit(far) == 0 and lit(near) == 9
+    for mm in (300, 200, 100):
+        k = (far / mm - 1) / (far / near - 1)                                # (P - 1) / (P at near - 1)
+        assert lit(mm) == math.ceil(9 * k - 1e-9), (mm, lit(mm), 9 * k)
+
+
+def test_magnet_board_screen_draws_the_measured_gap_and_the_pole_model_s_force():
+    plan = server.normalize_plan(presets.BY_ID["magnet"])
+    p = plan["effects"][0]["params"]
+    for mm in (150, 300, 1000):
+        f = run(plan, 0.5, STILL % (mm, 0, 0))["frames"][-1]
+        force = val(f, "Magnetic repulsion") / 100
+        assert abs(force - min(1, (p["near_mm"] / mm) ** 2)) < 1e-9, (mm, force)   # 1/d^2, no end at far_mm
+        assert all(px[0] > 0 and px[1] == px[2] == 0 for px in f["grid"])         # our pole, north, in red
+        d = _draw_pic(f["pic"], mm)
+        ops, geo = d["ops"], d["geo"]
+        scale = 152 / (2 * f["pic"]["fields"]["ml"] + p["far_mm"])                 # two magnets and far_mm across
+        gap = [op for op in ops if op[0] == "line" and op[2] == op[4] and op[5] == geo["measured"]]
+        assert len(gap) == 1 and abs(abs(gap[0][3] - gap[0][1]) - mm * scale) <= 1, (mm, gap)
+        letters = [op[5] for op in ops if op[0] == "text" and op[5] in ("N", "S")]
+        assert letters == ["S", "N", "N", "S"] or mm * scale > 160, letters        # like poles face each other
+        assert any(op[0] == "text" and op[5] == "gap %d mm" % mm for op in ops)
+        assert any(op[0] == "text" and op[5].startswith("pole model") for op in ops)
+
+
+def test_induction_button_shows_the_pole_toward_the_coil():
+    plan = server.normalize_plan(presets.BY_ID["induction"])
+    script = "function (t) { return {az: 1, dist: 300, knob: 0, presses: [t > 1 ? 1 : 0, 0, 0]}; }"
+    f = run(plan, 2, script)["frames"]
+    assert at(f, 0.5)["pic"]["fields"]["an"] == 0 and at(f, 1.9)["pic"]["fields"]["an"] == 180
+    btn = json.loads(ctx().eval("""(function () {
+      var e = LabEngine.create(CATALOG), out = [];
+      e.load(%s);
+      for (var t = 0; t < 2; t += 1 / 30) out.push(e.tick({az: 1, dist: 300, presses: [t > 1 ? 1 : 0, 0, 0]}, t).btn[0]);
+      return JSON.stringify(out); })()""" % json.dumps(plan)))
+    assert btn[10][0] > btn[10][2] and btn[-1][2] > btn[-1][0]                  # N red, then S blue once turned round
+
+
+# ---- the board draws what the page's copy draws (D8) ----
+# The drawer is written twice: plain C between `// lab_draw begin` and `// lab_draw end` in
+# firmware/project.yaml (the board), and web/boardscreen.js (the page's copy). Both are fed the same
+# script, one command a line, and print the display list of every frame:
+#   T <letter> <now> <payload>   a token as the fx line carries it (g picture, e event, d text)
+#   S <ax> <ay> <az>             one accelerometer sample, in mg
+#   D <mm>                       one distance reading, in mm (as the sensor gives it: 32767 for none)
+#   F <now>                      draw a frame at board time now (ms, unsigned 32-bit)
+#   P <us>                       the drawer draws every us microseconds while a picture moves (lab_pace)
+PARITY_JS = """
+function parityRun(script) {
+  var B = LabBoardScreen, st = B.newState(), out = [];
+  script.split('\\n').forEach(function (ln) {
+    if (ln.charAt(0) === 'T') {
+      var rest = ln.slice(4), sp = rest.indexOf(' ');
+      B.take(st, ln.charAt(2), sp < 0 ? '' : rest.slice(sp + 1), (+rest.slice(0, sp < 0 ? rest.length : sp)) >>> 0);
+    } else if (ln.charAt(0) === 'S') {
+      var a = ln.split(' ');
+      B.sense(st, +a[1], +a[2], +a[3]);
+    } else if (ln.charAt(0) === 'D') {
+      B.range(st, +ln.slice(2));
+    } else if (ln.charAt(0) === 'P') {
+      B.pace(st, +ln.slice(2));
+    } else if (ln.charAt(0) === 'F') {
+      var rec = new B.Recorder();
+      out.push('frame ' + st.dirty);
+      B.frame(st, (+ln.slice(2)) >>> 0, rec);
+      rec.ops.forEach(function (op) { out.push(op.join(' ')); });
+      out.push('after anim=' + st.anim + ' tilt=' + st.tilt + ' side=' + st.side);
+    }
+  });
+  return out.join('\\n');
+}
+"""
+
+# The recording LabGfx and the same script reader in C. Each token is handed over as the board's fx
+# parser hands it: a pointer into the line and a length, with more of the line after it.
+PARITY_C = r"""
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+%s
+static void rec_fill(LabGfx *g, int x, int y, int w, int h, uint16_t c) { (void)g; printf("fill %%d %%d %%d %%d %%d\n", x, y, w, h, c); }
+static void rec_line(LabGfx *g, int x0, int y0, int x1, int y1, uint16_t c) { (void)g; printf("line %%d %%d %%d %%d %%d\n", x0, y0, x1, y1, c); }
+static void rec_tri(LabGfx *g, int x0, int y0, int x1, int y1, int x2, int y2, uint16_t c) {
+  (void)g; printf("tri %%d %%d %%d %%d %%d %%d %%d\n", x0, y0, x1, y1, x2, y2, c);
+}
+static void rec_disc(LabGfx *g, int x, int y, int r, uint16_t c) { (void)g; printf("disc %%d %%d %%d %%d\n", x, y, r, c); }
+static void rec_ring(LabGfx *g, int x, int y, int r, uint16_t c) { (void)g; printf("ring %%d %%d %%d %%d\n", x, y, r, c); }
+static void rec_rrect(LabGfx *g, int x, int y, int w, int h, int r, uint16_t c) { (void)g; printf("rrect %%d %%d %%d %%d %%d %%d\n", x, y, w, h, r, c); }
+static void rec_text(LabGfx *g, int x, int y, int size, uint16_t c, const char *s) { (void)g; printf("text %%d %%d %%d %%d %%s\n", x, y, size, c, s); }
+static char line[8192], tok[8300];
+int main(void) {
+  LabGfx g = {rec_fill, rec_line, rec_tri, rec_disc, rec_ring, rec_rrect, rec_text};
+  LabState st;
+  int first = 1;
+  lab_new(&st);
+  while (fgets(line, sizeof line, stdin)) {
+    size_t n = strlen(line);
+    if (n && line[n - 1] == '\n') line[--n] = 0;
+    if (line[0] == 'T' && n >= 4) {
+      char *end;
+      uint32_t now = (uint32_t)strtoul(line + 4, &end, 10);
+      const char *p = *end == ' ' ? end + 1 : end;
+      int len = (int)strlen(p);
+      memcpy(tok, p, len);
+      memcpy(tok + len, ";Zx,q=9|uMORE", 14);
+      lab_take(&st, line[2], tok, len, now);
+    } else if (line[0] == 'S') {
+      int ax, ay, az;
+      if (sscanf(line + 1, "%%d %%d %%d", &ax, &ay, &az) == 3) lab_sense(&st, ax, ay, az);
+    } else if (line[0] == 'D') {
+      lab_range(&st, atoi(line + 2));
+    } else if (line[0] == 'P') {
+      lab_pace(&st, (uint32_t)strtoul(line + 2, NULL, 10));
+    } else if (line[0] == 'F') {
+      uint32_t now = (uint32_t)strtoul(line + 2, NULL, 10);
+      printf("%%sframe %%d\n", first ? "" : "\n", st.dirty);
+      first = 0;
+      lab_frame(&st, now, &g);
+      printf("after anim=%%d tilt=%%d side=%%d", st.anim, st.tilt, st.side);
+    }
+  }
+  return 0;
+}
+"""
+
+
+class Skip(Exception):
+    """A test that could not run here, with the reason (the runner below names it)."""
+
+
+def _skip(reason: str):
+    if "pytest" in sys.modules:
+        sys.modules["pytest"].skip(reason)
+    raise Skip(reason)
+
+
+def _c_drawer() -> str:
+    """The C drawer as the board compiles it: the lab_draw block of firmware/project.yaml."""
+    text = (LAB / "firmware" / "project.yaml").read_text()
+    m = re.search(r"^[ \t]*// lab_draw begin\n(.*?)^[ \t]*// lab_draw end", text, re.S | re.M)
+    assert m, "firmware/project.yaml has no // lab_draw begin ... // lab_draw end block"
+    return m.group(1)
+
+
+def _c_parity_runner(drawer: str) -> Path:
+    """Compiles the drawer with the recording LabGfx; returns the program."""
+    gpp = shutil.which("g++")
+    if not gpp:
+        _skip("g++ not found")
+    out = Path(tempfile.mkdtemp(prefix="lab_parity_"))
+    (out / "parity.cpp").write_text(PARITY_C % drawer)
+    r = subprocess.run([gpp, "-std=c++11", "-O1", "-Wall", "-Wextra", "-Werror", "-o", str(out / "parity"), str(out / "parity.cpp")],
+                       capture_output=True, text=True)
+    assert r.returncode == 0, "the lab_draw block does not compile:\n" + r.stderr[-3000:]
+    return out / "parity"
+
+
+def _tilted(deg: float, side: int = 1, wobble: int = 0) -> str:
+    """One accelerometer sample with the board tipped by deg along the screen's long axis, to `side`."""
+    a = math.radians(deg)
+    return "S 0 %d %d" % (side * round(1000 * math.sin(a)) + wobble, round(1000 * math.cos(a)))
+
+
+def _at_rest(n: int, deg: float = 0, side: int = 1) -> list:
+    return [_tilted(deg, side, (-2, 2)[i % 2]) for i in range(n)]       # +-2 mg of scatter
+
+
+REAGENT_PIC = "gV,m=r,ha=0.714,hl=%s,hc=%s,hm=%s,sg=%d,bc=cee7ff,bl=%s,fx=%s|u%s"
+TITRATION_PIC = ("gV,m=t,tc=52616b,bc=%s,cc=ff2c94,cs=%s,fl=0.375,bu=%s,ta=20,tb=60,dr=%s,sw=%d,en=%d"
+                 "|s2.00 mL  pH 1.1|uyour tilt turns the tap")
+WRAP = 2 ** 32
+PAIR_PIC = "gF,m=pair,lk=%d,ml=%d,fr=%d,f=%s|spole model  force 25%%|u100%% = force at 10 cm"
+COIL_PIC = "gF,m=coil,an=%d,ca=40,nd=%s,fc=%d|scurrent +12 mA|uturns 100"
+GAS_PIC = "gP,m=gas,n=%d,u=%d,nr=50,fr=400%s,c=69f0ae|sP 2.00 atm  V 50%%|sdots at the average speed"
+
+
+def _parity_fixtures() -> dict:
+    """Scripts for both drawers: tokens as the page sends them, accelerometer samples and the board's clock."""
+    def T(now, token):                                                 # a whole token: its letter, then the rest
+        return "T %s %d %s" % (token[0], now % WRAP, token[1:])
+
+    def F(now):
+        return "F %d" % (now % WRAP)
+    fx = {}
+    fx["text screen"] = [T(0, "dff2d9540|Hands-on Lab|Ready|Pick an experiment"), *_at_rest(3), F(10),
+                         T(20, "d00ff0063|A title longer than twenty letters|Long big line|a note"), F(30),
+                         T(40, "dzz12x9|a|b"), T(41, "d12"), T(42, "d123456789|||"), F(50)]
+    fx["flat board: no stream"] = [T(0, REAGENT_PIC % (0.9, "ff2d95", "liquid", 1, 0.3, "none", "Sodium hydroxide")),
+                                   *_at_rest(20), F(1000)]
+    pour = [T(0, REAGENT_PIC % (0.727, "e7f3ff", "liquid", 1, 0.167, "none", "Hydrochloric acid")), *_at_rest(40)]
+    for deg in (20, 37, 38, 45, 60, 75, 90, 100, 150, 180):
+        pour += [_tilted(deg), F(1000 + deg)]
+    pour += [_tilted(60, -1), F(2000), _tilted(60, -1), _tilted(0), F(2100)]       # past the scatter: the other side
+    fx["tilted: pouring"] = pour
+    low = [T(0, REAGENT_PIC % (0.2, "2962ff", "liquid", 1, 0.5, "none", "Copper sulfate")), *_at_rest(20)]
+    for deg in (10, 30, 50, 63, 70, 85, 89):                           # the surface meets the base
+        low += [_tilted(deg), F(500 + deg), _tilted(deg, -1), F(600 + deg)]
+    fx["tilted: nearly empty"] = low
+    effects = [*_at_rest(20, 30)]
+    t0 = WRAP - 2500                                                   # the clock wraps during the effects
+    for k, name in enumerate(("fizz", "explode", "precipitate", "flash", "heat", "cool", "smoke", "glow", "none")):
+        at = t0 + k * 10000
+        effects.append(T(at, REAGENT_PIC % (0.5, "ff2d95", "liquid", 0, 0.5, name, "Mix")))
+        for age in (0, 150, 499, 500, 1199, 1200, 2500, 3999, 4000, 4199, 4200, 5999, 6000, 9000):
+            effects.append(F(at + age))
+    fx["effects over time"] = effects
+    solids = [*_at_rest(20, 50, -1),
+              T(0, "gV,m=r,ha=0.714,hl=0.727,hc=adb6bd,hm=lumps,hn=6,sg=1,bc=deefff,bl=0.167,fx=none|uZinc"), F(10),
+              T(20, "gV,m=r,ha=0.714,hl=0.727,hc=b5bade,hm=powder,hg=1,gc=5a186b,sg=0,bc=cee7ff,bl=0.167,fx=none"
+                         "|uPotassium permanganate"), F(30),
+              T(40, "gV,m=r,ha=0.714,hl=0.727,hc=ada2d6,hm=powder,hg=0.4,sg=0,bc=cee7ff,bl=0,fx=none"), F(50),
+              T(60, "gV,m=r,hl=0.5,hc=ff2d95,hm=liquid,sg=1,bc=cee7ff,bl=0.3,fx=glow|uno width"), F(70),
+              T(80, "gV,m=r,ha=999999999999,hl=0.5,hc=ff2d95,sg=1|uvery wide"), F(90)]
+    fx["lumps, grains, no width, huge width"] = solids
+    ti = [*_at_rest(20, 30)]
+    for k, (dr, sw, en) in enumerate((("0.97", 0, 0), ("6", 0, 0), ("30", 0, 0), ("0", 1, 0), ("0", 0, 1))):
+        ti.append(T(k * 5000, TITRATION_PIC % ("52616b", 1, 0.966, dr, sw, en)))
+        ti += [F(k * 5000 + ms) for ms in (0, 33, 97, 140, 333, 1000, 1031, 2222)]
+    for deg in (0, 10, 20, 40, 60, 80, 120):                           # the tap follows the tilt
+        ti += [_tilted(deg), F(30000 + deg)]
+    ti.append(T(31000, "gV,m=t,bc=ff2c94,cs=0.667,fl=1,bu=0,ta=20,tb=0,dr=0.435|uno colours, tb 0"))
+    ti.append(F(31010))
+    fx["titration"] = ti
+    wrap = WRAP - 300
+    burst = [*_at_rest(20, 30), T(wrap - 100, TITRATION_PIC % ("ff2c94", 0, 0.5, "6", 0, 0)),
+             T(wrap, "edrop,n=20,r=32.759")]
+    burst += [F(wrap + ms) for ms in (0, 10, 31, 100, 299, 300, 301, 450, 700, 1000)]
+    burst += [T(2000, "edrop,n=3"), F(2010), T(2100, "edrop,n=-3,r=5"), F(2110), T(2200, "edropx,n=3,r=5"),
+              F(2210), T(2300, "edrop"), F(2310), T(2400, "efoo,n=3,r=5"), F(2410),
+              T(2500, "edrop,n=2.9,r=0.5"), *[F(2500 + ms) for ms in (0, 1000, 1999, 2000, 2400)]]
+    fx["drop events across the clock's wrap"] = burst
+    # Drops or a stream by how often the drawer draws: the board's tick, a fast page, either side of two
+    # frames a drop (30 drops a second: 33 333 us apart), none known, and the longest the clock can say.
+    paced = [*_at_rest(20, 30), "P 33000", T(0, TITRATION_PIC % ("52616b", 1, 0.5, "30", 0, 0))]
+    for k, us in enumerate((33000, 10000, 16667, 16666, 0, 4294967295)):
+        paced += ["P %d" % us, F(10 * k), F(10 * k + 33)]
+    paced += ["P 33000", T(1000, TITRATION_PIC % ("52616b", 1, 0.5, "6", 0, 0)), F(1000), F(1033)]
+    paced += [T(2000, "edrop,n=20,r=32.759")] + [F(2000 + ms) for ms in (0, 31, 99, 200, 400, 600, 760, 1000)]
+    paced += ["P 10000", T(3000, "edrop,n=3,r=32.759")] + [F(3000 + ms) for ms in (0, 31, 99, 200)]
+    fx["titration: drops or a stream by the frame rate"] = paced
+    # A second burst while the first still runs: the drops still to come are kept (merged, later start),
+    # also across the clock's wrap and once the first has finished.
+    w = WRAP - 120
+    twice = [*_at_rest(20, 30), T(0, TITRATION_PIC % ("52616b", 1, 0.5, "0", 0, 0)),
+             T(100, "edrop,n=5,r=10"), F(100), F(160), T(250, "edrop,n=4,r=20")]
+    twice += [F(250 + ms) for ms in (0, 50, 100, 149, 150, 301, 310, 500, 800)]
+    twice += [T(w, "edrop,n=6,r=25"), F(w), T(w + 70, "edrop,n=2,r=25"), *[F((w + ms) % WRAP) for ms in (70, 150, 230, 400)],
+              T(5000, "edrop,n=2,r=40"), F(5000), F(5300), T(5400, "edrop,n=1,r=40"), F(5400), F(5410),
+              T(5500, "edrop,n=3,r=0"), T(5501, "edrop,n=0,r=9"), F(5502)]
+    fx["two drop bursts close together"] = twice
+    # F pair: the gap from the board's own distance (none, covered, near, far, beyond the screen), like and
+    # unlike poles, a force over its scale, and the numbers that make no picture.
+    pair = [*_at_rest(5)]
+    for k, (lk, f) in enumerate(((1, "0.25"), (0, "0.6"), (1, "1"), (0, "2"), (1, "0"))):
+        pair.append(T(k * 1000, PAIR_PIC % (lk, 75, 600, f)))
+        for mm in (32767, 10, 20, 100, 137, 250, 600, 1000, 3999, 4000):
+            pair += ["D %d" % mm, F(k * 1000 + mm % 997)]
+    pair += [T(9000, PAIR_PIC % (1, 10, 50, "0.5")), "D 3999", F(9001), "D 21", F(9002),
+             T(9100, PAIR_PIC % (1, 300, 4000, "0.5")), "D 300", F(9101),
+             T(9200, "gF,m=pair,lk=1,f=0.5|uno lengths"), F(9201), T(9300, "gF,m=pair,lk=1,ml=75,fr=0,f=0.5"), F(9301)]
+    fx["field: two magnets"] = pair
+    # F coil: the magnet turned through its angles, the coil from touching to off the screen, the needle
+    # past its ends, the near face both ways and none.
+    coil = [*_at_rest(5)]
+    for k, (an, nd, fc) in enumerate(((0, "0.4", 1), (180, "-0.9", -1), (60, "-1", -1), (90, "0", 0), (135, "1.5", 1),
+                                      (3, "-2", 0))):
+        coil.append(T(k * 1000, COIL_PIC % (an, nd, fc)))
+        for mm in (32767, 20, 23, 30, 47, 50, 100, 250, 520, 700, 3999):
+            coil += ["D %d" % mm, F(k * 1000 + mm % 991)]
+    coil += [T(7000, "gF,m=coil,an=0,nd=0.5,fc=1|uno coil radius"), "D 50", F(7001),
+             T(7100, "gF,m=coil,an=0,ca=0.5,nd=0.5|ua tiny coil"), F(7101), T(7200, "gF,m=other|uno such field"), F(7201)]
+    fx["field: magnet and coil"] = coil
+    # P gas: fixed-dt steps on the board's clock, the piston moved by the board's distance (in, out, slammed
+    # in, no reading), frames late and early, across the clock's wrap, a long pause, the knob as the piston,
+    # the dot count changed and over its limit, and the gas started afresh only by a new kind of picture.
+    t0 = WRAP - 1500
+    gas = [*_at_rest(5), "D 400", T(t0, GAS_PIC % (12, 1, "")), F(t0)]
+    for i in range(1, 60):
+        gas.append(F(t0 + 33 * i + (7 if i % 5 == 0 else 0)))
+        if i == 20: gas.append("D 200")
+        if i == 30: gas.append("D 50")
+        if i == 35: gas.append("D 10")
+        if i == 40: gas.append("D 49")
+        if i == 45: gas.append("D 32767")
+        if i == 50: gas.append(T(t0 + 33 * i, (GAS_PIC % (12, 1, "")).replace("V 50%", "V 51%")))
+    gas += [F(t0 + 2000), F(t0 + 1990), F(t0 + 9000), F(t0 + 9033),
+            T(t0 + 9100, GAS_PIC % (12, 1, ",v=0.3")), *[F(t0 + 9100 + 33 * i) for i in range(6)],
+            T(t0 + 9400, GAS_PIC % (5, 2, "")), *[F(t0 + 9400 + 33 * i) for i in range(6)],
+            T(t0 + 9700, GAS_PIC % (40, 1, "")), F(t0 + 9700), F(t0 + 9733),
+            T(t0 + 9800, GAS_PIC % (0, 1, "")), F(t0 + 9800),
+            T(t0 + 9900, "gP,m=gas,n=6,c=zz|uno speed, no near or far"), F(t0 + 9900), F(t0 + 9933),
+            T(t0 + 10000, REAGENT_PIC % (0.5, "ff2d95", "liquid", 0, 0.3, "none", "A")), F(t0 + 10000),
+            T(t0 + 10100, GAS_PIC % (12, 1, "")), F(t0 + 10100), F(t0 + 10133)]
+    fx["gas: fixed steps, the piston moving"] = gas
+    many = ",".join("k%s=%d" % (chr(97 + i), i) for i in range(30))
+    fx["picture off, malformed tokens"] = [
+        T(0, "dff2d9540|Title|Big|Note"), *_at_rest(5, 40),
+        T(10, REAGENT_PIC % (0.6, "ff2d95", "liquid", 1, 0.3, "none", "A")), F(20),
+        T(30, "g0"), F(40),
+        T(50, "gV,ha,=3,abc=1234567890123456,hl=abc,bl=-5,bc=zzzzzz,sg=1.5.5|uToo long a line of text for the screen|s2nd|3rd"),
+        F(60), T(70, "gV," + many + ",hl=0.5|uthirty keys"), F(80),
+        T(90, "gV,ha=0.714,hl=0.5555555555555,hc=12345,sg=-1,bl=0.9999|"), F(100),
+        T(110, "gF,m=pair|cnot drawn yet"), F(120), T(130, "g"), F(140), T(150, "gV"), F(160),
+        T(170, "xV,hl=1"), F(180)]
+    return fx
+
+
+def _parity_lists(drawer: str) -> tuple:
+    """Every fixture's display lists from the C drawer and from the JS drawer."""
+    prog = _c_parity_runner(drawer)
+    js = quickjs.Context()
+    js.eval((LAB / "web" / "boardscreen.js").read_text())
+    js.eval(PARITY_JS)
+    c_out, js_out = {}, {}
+    for name, lines in _parity_fixtures().items():
+        script = "\n".join(lines)
+        c_out[name] = subprocess.run([str(prog)], input=script + "\n", capture_output=True, text=True, check=True).stdout
+        js_out[name] = js.eval("parityRun")(script)
+    return c_out, js_out
+
+
+def _first_difference(a: str, b: str) -> str:
+    la, lb = a.split("\n"), b.split("\n")
+    for i in range(max(len(la), len(lb))):
+        x, y = (la[i] if i < len(la) else "<none>"), (lb[i] if i < len(lb) else "<none>")
+        if x != y:
+            return "line %d: C %r, JS %r" % (i + 1, x, y)
+    return ""
+
+
+def test_board_and_page_draw_the_same_screen_operation_for_operation():
+    c_out, js_out = _parity_lists(_c_drawer())
+    for name in c_out:
+        assert c_out[name] == js_out[name], "%s: %s" % (name, _first_difference(c_out[name], js_out[name]))
+    # The fixtures do reach what they are named for: a stream (its first segment leaves the lip, in the
+    # highlight colour) on the tipped board only, and drops on the titration's clock.
+    shine, lip = 0xE75E, ("96 34", "63 34")
+
+    def streams(out):
+        return any(ln.startswith("line " + p + " ") and ln.endswith(" %d" % shine) for ln in out.split("\n") for p in lip)
+    assert not streams(c_out["flat board: no stream"]) and streams(c_out["tilted: pouring"])
+    assert "side=-1" in c_out["tilted: pouring"] and "side=1" in c_out["tilted: pouring"]
+    assert c_out["titration"].count("fill 77 ") > 20 and "anim=1" in c_out["drop events across the clock's wrap"]
+    paced = c_out["titration: drops or a stream by the frame rate"]
+    assert "line 77 47 77 64 %d" % shine in paced and "fill 77 47 1 2 %d" % shine in paced     # a stream and drops
+    assert "frame" in c_out["two drop bursts close together"]
+
+
+DRAW_PACED = """
+function drawPaced(us, scriptJson) {
+  var B = LabBoardScreen, st = B.newState(), out = [];
+  B.sense(st, 0, 0, 1000); B.pace(st, us);
+  JSON.parse(scriptJson).forEach(function (s) {
+    if (s[0] === 'F') { var rec = new B.Recorder(); B.frame(st, s[1], rec); out.push({ops: rec.ops, burst: st.burst, anim: st.anim}); }
+    else B.take(st, s[0], s[2].slice(1), s[1]);
+  });
+  return JSON.stringify({frames: out, geo: B.geometry});
+}
+"""
+
+
+def _paced(script: list, us: int) -> dict:
+    """The page's copy of the board drawing a script of ['g' | 'e', now, token] and ['F', now], told it draws every us."""
+    c = _screen_ctx()
+    c.eval(DRAW_PACED)
+    return json.loads(c.eval("drawPaced")(us, json.dumps(script)))
+
+
+def _drop_ops(ops, geo):
+    """The falling titrant on the titration picture: drops (1 x 2 fills) and stream segments, under the tap."""
+    drops = [o for o in ops if o[0] == "fill" and o[1] == geo["tx"] and o[3:5] == [1, 2] and o[2] >= geo["tip"]]
+    streams = [o for o in ops if o[0] == "line" and o[1] == o[3] == geo["tx"] and o[2] >= geo["tip"] and o[5] == geo["shine"]]
+    return drops, streams
+
+
+def test_titration_board_screen_draws_a_stream_once_drops_come_less_than_two_frames_apart():
+    # The shipped preset, tipped right over: 1.5 mL/s of 0.05 mL drops is 30 drops a second, under the
+    # engine's touching-drops rate, so the Tap readout says "drop by drop" (that physics stays). Drawn on
+    # the board's tick (project.yaml lab_tick_ms), that is about one drop a frame: they cannot be seen
+    # apart (sampling needs two frames a drop), so the board draws a stream.
+    plan = server.normalize_plan(presets.BY_ID["titration"])
+    f = run(plan, 2, TI_SCRIPT % (90, 0))["frames"][-1]
+    assert val(f, "Tap") == "drop by drop" and f["pic"]["fields"]["sw"] is False
+    dr = f["pic"]["fields"]["dr"]
+    fw = (LAB / "firmware" / "project.yaml").read_text()
+    tick_us = int(re.search(r"lab_tick_ms = (\d+);", fw).group(1)) * 1000
+    period_us = 1e6 / dr
+    assert period_us < 2 * tick_us, (dr, tick_us)
+    c = _screen_ctx()
+    token = c.eval("LabBoardScreen.encode(%s)" % json.dumps(f["pic"]))
+    script = [["g", 1000, token]] + [["F", 1000 + i * tick_us // 1000] for i in range(4)]
+    board = _paced(script, tick_us)
+    for fr in board["frames"]:
+        drops, streams = _drop_ops(fr["ops"], board["geo"])
+        assert streams and not drops, fr["ops"]
+    # The same flow on a screen that draws three frames a drop: drops, one by one.
+    fast = _paced(script, int(period_us / 3))
+    assert all(_drop_ops(fr["ops"], fast["geo"])[0] and not _drop_ops(fr["ops"], fast["geo"])[1] for fr in fast["frames"][1:])
+    # A knob burst (at the engine's own rate) on the board's tick: one stream segment where the drops are.
+    shut = c.eval("LabBoardScreen.encode(%s)" % json.dumps({**f["pic"], "fields": {**f["pic"]["fields"], "dr": 0}}))
+    burst = _paced([["g", 0, shut], ["e", 0, "edrop,n=20,r=32.759"], ["F", 100]], tick_us)
+    drops, streams = _drop_ops(burst["frames"][0]["ops"], burst["geo"])
+    assert len(streams) == 1 and not drops and streams[0][4] > streams[0][2], burst["frames"][0]["ops"]
+
+
+def test_page_copy_of_the_screen_tells_its_drawer_how_often_it_draws_a_new_moment():
+    c = _screen_ctx()
+    c.eval("""function mockPace(nowsJson) {
+      var m = new LabBoardScreen.Mock(), input = {ax: 0, ay: 0, az: 1, dist: null};
+      JSON.parse(nowsJson).forEach(function (t) { m.update('gV,m=t,dr=30', '', [], input, t); });
+      return m.st.frameUs;
+    }""")
+    pace = lambda nows: c.eval("mockPace")(json.dumps(nows))
+    assert pace([1000 + 33 * i for i in range(20)]) == 33000                 # the board's clock, a line a tick
+    # Page frames twice per clock reading draw the same moment; a hidden tab's pause is one gap of many.
+    assert pace([1000 + 33 * (i // 2) for i in range(40)]) == 33000
+    assert pace([1000 + 17 * i + (5000 if i > 10 else 0) for i in range(20)]) == 17000
+
+
+def test_board_tells_its_drawer_how_often_it_draws_from_its_tick_and_its_drawing_time():
+    fizz = REAGENT_PIC % (0.5, "ff2d95", "liquid", 0, 0.3, "fizz", "Fizz")
+    got = _board_run(["T g 0 " + fizz[1:], "R", "K 33 1000", "R", "K 66 80000", "R", "K 99 1000", "K 132 1000", "K 165 1000", "R"])
+    # Before any drawing: not known. A quick drawing: once a tick. An 80 ms one: its own 80 ms (the ticks it
+    # held up come straight after it) and the 2 ticks it then waits.
+    assert got == ["pace 0", "draw picture", "pace 33000", "draw picture", "pace %d" % (80000 + 2 * 33000),
+                   "skip", "skip", "draw picture", "pace 33000"], got
+
+
+def test_drop_rate_is_sent_only_when_a_drop_would_move_a_pixel():
+    c = _screen_ctx()
+    geo = json.loads(c.eval("JSON.stringify(LabBoardScreen.geometry)"))
+    step = 1 / (2 * geo["fallPx"])                               # relative: under 1 px over the longest fall
+    enc = lambda dr: c.eval("LabBoardScreen.encode({kind: 'V', fields: {m: 't', dr: %r}})" % dr)
+    for k in (-60, 0, 75, 160):
+        v = (1 + step) ** k
+        same = {enc(v * (1 + j * step / 5)) for j in (-1, 0, 1)}
+        assert len(same) == 1, (v, same)                         # a jittering tilt sends nothing new
+        assert enc(v) != enc(v * (1 + 2 * step))                 # a real change does
+    for v in (0.1234, 1, 6.02, 29.9, 30.1, 32.76):
+        sent = float(enc(v).split("dr=")[1])
+        assert abs(sent / v - 1) <= step / 2 + 1e-3 / v, (v, sent)   # within half a step (and the 3 decimals)
+    assert enc(0).endswith("dr=0")
+
+
+def test_board_screen_encoder_refuses_what_the_board_cannot_hold():
+    c = _screen_ctx()
+    src = (LAB / "web" / "boardscreen.js").read_text()
+    vlen = int(re.search(r"LAB_VLEN = (\d+)", src).group(1))
+    most = int(re.search(r"var LAB_NUM_MAX = (\d+)", src).group(1)) / 1000
+
+    def enc(fields):
+        try:
+            return c.eval("LabBoardScreen.encode({kind: 'F', fields: %s})" % json.dumps(fields))
+        except Exception as e:                                   # quickjs raises the page's Error
+            return "refused: %s" % e
+    assert enc({"x": most}) == "gF,x=%s" % ("%.3f" % most) and enc({"x": -most}).startswith("gF,x=-")
+    for bad in ({"x": most + 0.001}, {"x": -most - 0.001}, {"x": 3e6}, {"x": 1e8}, {"m": "a" * (vlen + 1)}):
+        assert enc(bad).startswith("refused"), bad
+    assert not enc({"m": "a" * vlen}).startswith("refused")
+    ev = lambda f: c.eval("try { LabBoardScreen.encodeEvent({name: 'drop', fields: %s}) } catch (e) { 'refused' }" % json.dumps(f))
+    assert ev({"n": 3e6}) == "refused" and ev({"n": 20}) == "edrop,n=20"
+
+
+def test_board_keeps_the_drops_still_to_come_when_a_second_burst_follows():
+    # 5 drops at 10 a second from 100 ms; at 250 ms two have left the tap; 4 more at 20 a second: the 3 left
+    # and the 4 new leave from 250 ms at the new rate, the last at 250 + 6 x 50 = 550 ms.
+    pic = TITRATION_PIC % ("52616b", 1, 0.5, "0", 0, 0)
+    r = _paced([["g", 0, pic], ["e", 100, "edrop,n=5,r=10"], ["F", 249], ["e", 250, "edrop,n=4,r=20"], ["F", 250],
+                ["F", 552], ["F", 549]], 0)
+    assert [fr["burst"] for fr in r["frames"]] == [5, 7, 7, 7]
+    near_tap = [d for d in _drop_ops(r["frames"][2]["ops"], r["geo"])[0] if d[2] <= r["geo"]["tip"] + 1]
+    assert near_tap and r["frames"][2]["anim"] == 1, r["frames"][2]["ops"]     # the 7th drop has just left
+    # A malformed event (no rate, no drops) neither starts a burst nor stops the one running.
+    r = _paced([["g", 0, pic], ["e", 0, "edrop,n=3,r=5"], ["e", 10, "edrop,n=3"], ["e", 11, "edrop,n=0,r=5"], ["F", 12]], 0)
+    assert r["frames"][0]["burst"] == 3
+
+
+def test_page_shows_the_text_when_the_board_screen_s_picture_cannot_be_written():
+    c, pump, load = _page()
+    c.eval("""PORT.writable.getWriter = function () { return {releaseLock: function () {},
+        write: function (s) { SENT.push([T, s]); feed('{"type":"ack","payload":{"action":"fx","ok":true}}\\n'); return Promise.resolve(); }}; };""")
+    load("titration")
+    c.eval("fire('connect', 'click')")
+    pump()
+    c.eval("var REAL_ENCODE = LabBoardScreen.encode; LabBoardScreen.encode = function () { throw new Error('not a finite number: NaN'); }")
+    c.eval("SENT.length = 0")
+    for _ in range(30):                                  # a second: the text goes out within its 0.25 s
+        c.eval("frames(1)")                                  # the frame goes on: no throw
+        pump()
+    sent = [json.loads(s)["value"] for _, s in json.loads(c.eval("JSON.stringify(SENT)"))]
+    toks = ";".join(sent).split(";")
+    assert "g0" in toks and any(t.startswith("d") for t in toks), sent
+    assert c.eval("els.notice.textContent").startswith("The board screen shows text") and "NaN" in c.eval("els.notice.textContent")
+    assert any(t.startswith("p") for t in toks)              # the lights still go out
+    c.eval("LabBoardScreen.encode = REAL_ENCODE")
+    c.eval("frames(2)")
+    pump()
+    assert c.eval("els.notice.textContent") == ""
+
+
+# ---- the board's side of the screen, around the drawer ----
+BOARD_C = r"""
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+%s
+%s
+static int ops, text_screen;
+static void rec_fill(LabGfx *g, int x, int y, int w, int h, uint16_t c) { (void)g; (void)x; (void)y; (void)w; (void)h; (void)c; ops++; }
+static void rec_line(LabGfx *g, int x0, int y0, int x1, int y1, uint16_t c) { (void)g; (void)x0; (void)y0; (void)x1; (void)y1; (void)c; ops++; }
+static void rec_tri(LabGfx *g, int x0, int y0, int x1, int y1, int x2, int y2, uint16_t c) {
+  (void)g; (void)x0; (void)y0; (void)x1; (void)y1; (void)x2; (void)y2; (void)c; ops++;
+}
+static void rec_disc(LabGfx *g, int x, int y, int r, uint16_t c) { (void)g; (void)x; (void)y; (void)r; (void)c; ops++; }
+static void rec_ring(LabGfx *g, int x, int y, int r, uint16_t c) { (void)g; (void)x; (void)y; (void)r; (void)c; ops++; }
+static void rec_rrect(LabGfx *g, int x, int y, int w, int h, int r, uint16_t c) { (void)g; (void)x; (void)y; (void)w; (void)h; (void)r; (void)c; ops++; text_screen = 1; }
+static void rec_text(LabGfx *g, int x, int y, int size, uint16_t c, const char *s) { (void)g; (void)x; (void)y; (void)size; (void)c; (void)s; ops++; }
+static char line[8192];
+int main(void) {
+  LabGfx g = {rec_fill, rec_line, rec_tri, rec_disc, rec_ring, rec_rrect, rec_text};
+  LabState st;
+  LabSched s = {0, 0};
+  lab_new(&st);
+  while (fgets(line, sizeof line, stdin)) {
+    size_t n = strlen(line);
+    if (n && line[n - 1] == '\n') line[--n] = 0;
+    if (line[0] == 'T') {
+      char *end;
+      uint32_t now = (uint32_t)strtoul(line + 4, &end, 10);
+      const char *p = *end == ' ' ? end + 1 : end;
+      lab_take(&st, line[2], p, (int)strlen(p), now);
+    } else if (line[0] == 'S') {
+      int ax, ay, az;
+      if (sscanf(line + 1, "%%d %%d %%d", &ax, &ay, &az) == 3) lab_sense(&st, ax, ay, az);
+    } else if (line[0] == 'D') {
+      lab_range(&st, atoi(line + 2));
+    } else if (line[0] == 'H') {
+      unsigned long now;
+      int hosted;
+      if (sscanf(line + 1, "%%d %%lu", &hosted, &now) == 2) lab_silence(&st, hosted, (uint32_t)now);
+    } else if (line[0] == 'R') {                      /* R: how often the drawer was told it draws */
+      printf("pace %%lu\n", (unsigned long)st.frameUs);
+    } else if (line[0] == 'K') {                      /* K <now> <us>: one telemetry tick; a drawing takes us */
+      unsigned long now, us;
+      if (sscanf(line + 1, "%%lu %%lu", &now, &us) != 2) continue;
+      if (lab_due(&s, &st)) {
+        ops = 0; text_screen = 0;
+        lab_frame(&st, (uint32_t)now, &g);
+        lab_drawn(&s, &st, (uint32_t)us, 33000);
+        printf("draw %%s\n", text_screen ? "text" : "picture");
+      } else {
+        printf("skip\n");
+      }
+    }
+  }
+  return 0;
+}
+"""
+
+
+def _c_board_block() -> str:
+    text = (LAB / "firmware" / "project.yaml").read_text()
+    m = re.search(r"^[ \t]*// lab_board begin\n(.*?)^[ \t]*// lab_board end", text, re.S | re.M)
+    assert m, "firmware/project.yaml has no // lab_board begin ... // lab_board end block"
+    return m.group(1)
+
+
+def _board_run(script: list) -> list:
+    """The board's screen loop (drawer + scheduler + silence rule), compiled with g++, on a script."""
+    gpp = shutil.which("g++")
+    if not gpp:
+        _skip("g++ not found")
+    out = Path(tempfile.mkdtemp(prefix="lab_board_"))
+    (out / "board.cpp").write_text(BOARD_C % (_c_drawer(), _c_board_block()))
+    r = subprocess.run([gpp, "-std=c++11", "-O1", "-Wall", "-Wextra", "-Werror", "-o", str(out / "board"), str(out / "board.cpp")],
+                       capture_output=True, text=True)
+    assert r.returncode == 0, "the lab_board block does not compile:\n" + r.stderr[-3000:]
+    res = subprocess.run([str(out / "board")], input="\n".join(script) + "\n", capture_output=True, text=True, check=True)
+    return res.stdout.strip().split("\n")
+
+
+def test_board_draws_its_screen_only_on_a_change_or_an_animation_and_slower_when_drawing_is_slow():
+    tick = 33
+    still = REAGENT_PIC % (0.5, "ff2d95", "liquid", 0, 0.3, "none", "Still")
+    fizz = REAGENT_PIC % (0.5, "ff2d95", "liquid", 0, 0.3, "fizz", "Fizz")
+    k = lambda i, us=1000: "K %d %d" % (i * tick, us)
+    got = _board_run([k(1), k(2),                                      # the first text screen, then nothing new
+                      "T g 100 " + still[1:], k(3), k(4),              # a still picture: drawn once
+                      _tilted(30), k(5), _tilted(30), k(6),           # the board tipped: once more; held: no more
+                      "T g 200 " + fizz[1:], k(7, 80000),              # fizz animates; this drawing took 80 ms
+                      k(8), k(9), k(10), k(11), k(12)])
+    assert got == ["draw text", "skip", "draw picture", "skip", "draw picture", "skip",
+                   "draw picture", "skip", "skip", "draw picture", "draw picture", "draw picture"], got
+    # 80 ms is ceil(80 / 33) = 3 ticks: drawn on the 7th, then not before the 10th.
+
+
+def test_board_redraws_a_field_picture_when_its_own_distance_changes_and_only_then():
+    pair = PAIR_PIC % (1, 75, 600, "0.25")
+    still = REAGENT_PIC % (0.5, "ff2d95", "liquid", 0, 0.3, "none", "Still")
+    k = lambda i: "K %d 1000" % (i * 33)
+    got = _board_run(["T g 0 " + pair[1:], "D 300", k(1), "D 300", k(2),          # drawn once; the same reading: no more
+                      "D 301", k(3), "D 32767", k(4), "D 5000", k(5),            # a new reading, then none (and none again)
+                      "T g 200 " + still[1:], k(6), "D 250", k(7)])               # a vessel does not use the distance
+    assert got == ["draw picture", "skip", "draw picture", "draw picture", "skip", "draw picture", "skip"], got
+    fw = (LAB / "firmware" / "project.yaml").read_text()
+    loop = fw[fw.index("  loop: |"):]
+    assert loop.index("lab_range(&lab_st, mm)") < loop.index("lab_due(&lab_sched")   # the same tick's reading
+
+
+def test_board_drops_the_page_s_picture_when_the_page_goes_quiet():
+    pic = REAGENT_PIC % (0.5, "ff2d95", "liquid", 0, 0.3, "none", "Held")
+    got = _board_run(["T d 0 dff2d9540|Hands-on Lab|Ready|Pick an experiment", "T g 0 " + pic[1:], "K 33 1000",
+                      "H 1 40", "K 66 1000",                           # the page is there: the picture stays, unchanged
+                      "H 0 1600", "K 1633 1000",                       # quiet: the text screen again
+                      "H 0 1700", "K 1733 1000"])                      # and it is not drawn again and again
+    assert got == ["draw picture", "skip", "draw text", "skip"], got
+    fw = (LAB / "firmware" / "project.yaml").read_text()
+    loop = fw[fw.index("  loop: |"):]
+    handler = loop[loop.index('if (atech_action == "fx")'):]
+    # d, g and e are read in place by the drawer's own parser; the fx handler never draws (that would
+    # delay its acknowledgement); the drawing comes after the telemetry line, in the same tick.
+    assert "lab_take(&lab_st, c, v.c_str() + i, j - i" in handler and "c == 'g' || c == 'e'" in handler
+    assert "lab_frame(" not in handler and "display()" not in handler
+    assert loop.index("Serial.printf(") < loop.index("lab_frame(&lab_st") < loop.index('if (atech_action == "fx")')
+    assert "lab_silence(&lab_st, hosted" in loop
+
+
+def test_board_reports_its_drawing_time_as_a_15th_telemetry_field_the_page_accepts():
+    fw = (LAB / "firmware" / "project.yaml").read_text()
+    fmt = re.search(r'"\[(%[^\]]*)\]\}\}\\n"', fw)
+    assert fmt, "no telemetry format in firmware/project.yaml"
+    fields = fmt.group(1).split(",")
+    assert len(fields) == 15 and "lab_sched.drawUs" in fw[fmt.end():fmt.end() + 600], fields
+    c, pump, line, send, live, clock = _board_page()
+    for dist in (222, 222, 333, 333):
+        clock["ms"] += 33
+        send(json.dumps({"type": "event", "payload": {"event_type": "sensor", "key": "s",
+                                                       "value": [dist, 0, 0, 1, 0, 0, 0, 7, 0, 0, 0, 0, 0, clock["ms"], 5120]}}) + "\n", 33)
+        c.eval("frames(1)")
+        pump()
+    assert c.eval("els.oDist.textContent") == "333 mm" and c.eval("els.notice.textContent") == ""
 
 
 def test_lens_with_a_screen_is_sharp_in_exactly_two_places():
@@ -1320,6 +2256,7 @@ def _page():
     assert len(ids) == len(set(ids)), "duplicate id in index.html"
     c = quickjs.Context()
     c.eval((LAB / "web" / "engine.js").read_text())
+    c.eval((LAB / "web" / "boardscreen.js").read_text())
     c.eval((LAB / "web" / "classroom.js").read_text())
     c.eval("var IDS = " + json.dumps(ids))
     c.eval(FAKE_PAGE)
@@ -1367,7 +2304,10 @@ def test_page_script_starts_and_runs_every_preset():
 
 def test_page_drives_a_board_in_the_firmware_s_own_words():
     """What the page writes to the serial port must be what firmware/project.yaml parses."""
-    token = re.compile(r"^(p[0-9a-f]{54}|t\d+,\d+|m-?\d+|r[0-9a-f]{6}|b[12][0-9a-f]{6}|z[01]|d[0-9a-f]{6}\d\d\|[ -:<-{}~]*\|[ -:<-{}~]*\|[ -:<-{}~]*|v[01]\.\d\d)$")
+    token = re.compile(r"^(p[0-9a-f]{54}|t\d+,\d+|m-?\d+|r[0-9a-f]{6}|b[12][0-9a-f]{6}|z[01]|d[0-9a-f]{6}\d\d\|[ -:<-{}~]*\|[ -:<-{}~]*\|[ -:<-{}~]*|v[01]\.\d\d"
+                       # the board's picture (g) and its one-shot events (e): values are decimals, RRGGBB or a-z words
+                       r"|g(0|[VPFCMTWRZ](,[a-z]{1,2}=[-0-9a-z.:]+)*(\|[mcsu][ -:<-{}~]{0,26}){0,2})"
+                       r"|e[a-z]+(,[a-z]{1,2}=[-0-9a-z.:]+)*)$")
     c, pump, load = _page()
     c.eval("fire('connect', 'click')")
     pump()
@@ -1375,9 +2315,10 @@ def test_page_drives_a_board_in_the_firmware_s_own_words():
 
     clock = [5000]
 
-    def step(dist=300, presses=(0, 0, 0)):
+    def step(dist=300, presses=(0, 0, 0), tilt=0, knob=7):
         clock[0] += 33                                  # the board's millis(); one frame is 33 ms on the page too
-        value = [dist, 0, 0, 1, 0, 0, 0, 7, 0, *presses, 0, clock[0]]
+        a = math.radians(tilt)
+        value = [dist, 0, round(math.sin(a), 3), round(math.cos(a), 3), 0, 0, 0, knob, 0, *presses, 0, clock[0]]
         line = {"type": "event", "payload": {"event_type": "sensor", "key": "s", "value": value}}
         c.eval("feed(%s)" % json.dumps(json.dumps(line) + "\n"))
         pump()
@@ -1402,6 +2343,7 @@ def test_page_drives_a_board_in_the_firmware_s_own_words():
     near = [int(t[1:]) for t in toks if t.startswith("m")]
     assert near and max(near) > 200 and min(near) >= 0 and near == sorted(near)      # spins faster and faster, one way
     assert any(t.startswith("d") and "Distance" in t for t in toks)                    # the small screen is driven
+    assert any(t.startswith("gF,m=pair,") and "|spole model" in t for t in toks)        # ... with the pole model's picture
 
     # One board and a flame test: pixels, button lights, crackle; the pole is switched off.
     c.eval("SENT = []")
@@ -1427,6 +2369,110 @@ def test_page_drives_a_board_in_the_firmware_s_own_words():
     step()
     step()
     assert [t for t in sent() if t.startswith("z")] == ["z1", "z0"]       # once per change
+
+    # The board's picture: a beaker picked up and tipped past level. A g token only when it changes.
+    c.eval("SENT = []")
+    load("indicator")
+    for i in range(50):
+        step(presses=(1 if i > 5 else 0, 0, 0), tilt=100 if i > 15 else 0)
+    pics = [t for t in sent() if t.startswith("g")]
+    assert any(t.startswith("gV,m=r,") and "|uHydrochloric acid" in t for t in pics), pics[:3]
+    assert all(a != b for a, b in zip(pics, pics[1:]))                    # never the same picture twice in a row
+    assert ",sg=0" in pics[0] and any(",sg=1" in t for t in pics)          # the gate opens once a liquid is held still
+    # Titration: a knob click is a burst of drops, sent as an event (20 drops of 0.05 mL for 1 mL).
+    c.eval("SENT = []")
+    load("titration")
+    for i in range(10):
+        step(knob=7 if i < 5 else 8)
+    toks = sent()
+    assert any(t.startswith("gV,m=t,") for t in toks)
+    # ... at the fastest rate drops stay apart: a 0.05 mL drop is d = (6 V / pi)^(1/3) mm across, and drops
+    # leaving the tip from rest 1/r apart are g / (2 r^2) apart, so r = sqrt(g / (2 d)) (g = engine.js's G).
+    d = (6 * 0.05 * 1000 / math.pi) ** (1 / 3)
+    assert [t for t in toks if t.startswith("e")] == ["edrop,n=20,r=%s" % ("%.3f" % math.sqrt(9810 / (2 * d))).rstrip("0")]
+    # Back to an experiment with no picture: g0, and the text screen is sent again with it. (The magnet
+    # now has a picture of its own, so the flame test is the one without.)
+    c.eval("SENT = []")
+    load("flame_test")
+    step()
+    first = json.loads(json.loads(c.eval("JSON.stringify(SENT)"))[0])["value"].split(";")
+    assert "g0" in first and any(t.startswith("d") for t in first[first.index("g0"):])
+
+
+def test_page_keeps_sending_a_held_picture_while_the_scene_is_still_so_the_board_keeps_it():
+    # The board drops a held picture after this long without a line (project.yaml, `hosted`).
+    fw = (LAB / "firmware" / "project.yaml").read_text()
+    quiet = int(re.search(r"millis\(\) - lab_host_at < (\d+)", fw).group(1)) / 1000
+    assert re.search(r"var HOST_QUIET = %s;" % re.escape(str(quiet)), (LAB / "web" / "app.js").read_text())
+    c, pump, load = _page()
+    c.eval("""PORT.writable.getWriter = function () { return {releaseLock: function () {},
+        write: function (s) { SENT.push([T, s]); feed('{"type":"ack","payload":{"action":"fx","ok":true}}\\n'); return Promise.resolve(); }}; };""")
+    load("indicator")
+    c.eval("fire('connect', 'click')")
+    pump()
+    ms = 5000
+    for _ in range(120):                                 # 4 s of a board lying still
+        ms += 33
+        value = [300, 0, 0, 1, 0, 0, 0, 7, 0, 0, 0, 0, 0, ms]
+        c.eval("feed(%s)" % json.dumps(json.dumps({"type": "event", "payload": {"key": "s", "value": value}}) + "\n"))
+        pump()
+        c.eval("frames(1)")
+        pump()
+    sent = json.loads(c.eval("JSON.stringify(SENT)"))
+    times = [at / 1000 for at, _ in sent]
+    later = [s for at, s in sent if at / 1000 > times[0] + 1]
+    assert later and all("gV," in json.loads(s)["value"] for s in later)            # the picture again
+    gaps = [b - a for a, b in zip(times, times[1:])]
+    assert max(gaps) <= quiet / 3 + 0.034, gaps                                     # well inside the board's patience
+
+
+def test_page_keeps_board_events_in_order_while_the_board_is_busy_and_drops_them_when_it_restarts():
+    c, pump, load = _page()
+    # A board that acknowledges only when told to (HOLD = true: the line went out, no ack yet).
+    c.eval("""var HOLD = false, ACK = '{"type":"ack","payload":{"action":"fx","ok":true}}\\n';
+      PORT.writable.getWriter = function () { return {releaseLock: function () {},
+        write: function (s) { SENT.push(s); if (!HOLD) feed(ACK); return Promise.resolve(); }}; };""")
+    load("titration")
+    c.eval("fire('connect', 'click')")
+    pump()
+    clock = [5000]
+
+    def step(knob, ms=None):
+        clock[0] = clock[0] + 33 if ms is None else ms
+        value = [300, 0, 0, 1, 0, 0, 0, knob, 0, 0, 0, 0, 0, clock[0]]
+        c.eval("feed(%s)" % json.dumps(json.dumps({"type": "event", "payload": {"key": "s", "value": value}}) + "\n"))
+        pump()
+        c.eval("frames(1)")
+        pump()
+
+    def lines():
+        out = [[t for t in json.loads(s)["value"].split(";") if t.startswith("e")] for s in json.loads(c.eval("JSON.stringify(SENT)"))]
+        c.eval("SENT = []")
+        return out
+
+    for _ in range(5):
+        step(7)
+    lines()
+    c.eval("HOLD = true")
+    step(8)                                              # a click: its drops go out, and the board is busy
+    step(9)
+    step(10)                                             # two more clicks while it is busy
+    assert [len(x) for x in lines()] == [1]              # nothing more was written
+    c.eval("HOLD = false; feed(ACK)")
+    pump()
+    step(10)
+    sent = lines()
+    assert len(sent[0]) == 2 and all(e.startswith("edrop,n=20,") for e in sent[0])   # both, in order, in one line
+    c.eval("HOLD = true")
+    step(11)
+    step(12)                                             # queued behind a busy board ...
+    lines()
+    step(12, ms=40)                                      # ... which restarts (its clock goes back)
+    c.eval("HOLD = false; feed(ACK)")
+    pump()
+    for _ in range(3):
+        step(12)
+    assert not [e for x in lines() for e in x]           # what was queued for before the restart is dropped
 
 
 # A depth picture as the board sends it (key "z"): a wall at 600 mm, a 3 x 3 block at 200 mm in
@@ -2453,6 +3499,8 @@ if __name__ == "__main__":
             try:
                 fn()
                 print("ok  ", name)
+            except Skip as e:
+                print("skip", name, "(%s)" % e)
             except AssertionError as e:
                 failed += 1
                 print("FAIL", name, e)

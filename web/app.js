@@ -87,7 +87,7 @@
 
   // --------------------------------------------------------------- board
   var board = { port: null, reader: null, writer: null, connected: false, last: null, knob0: 0,
-                busy: false, busyAt: 0, sent: {}, warned: false, link: null, zones: null };
+                busy: false, busyAt: 0, sent: {}, warned: false, link: null, zones: null, events: [] };
   var enc = new TextEncoder();
 
   // What the page knows about the line from the board: its clock, when lines arrived, and whether
@@ -126,6 +126,7 @@
       board.port = port;
       board.writer = port.writable.getWriter();
       board.connected = true; board.last = null; board.sent = {}; board.busy = false; board.warned = false; board.zones = null;
+      board.events = [];
       board.link = newLink(); eng.restartTiming();
       setBoardUi(); notice('');
       readLoop(port);
@@ -145,7 +146,7 @@
     try { if (board.reader) await board.reader.cancel(); } catch (e) { /* already closed */ }
     try { if (board.writer) board.writer.releaseLock(); } catch (e) { /* already released */ }
     try { if (board.port) await board.port.close(); } catch (e) { /* unplugged */ }
-    board.port = board.reader = board.writer = null; board.last = null;
+    board.port = board.reader = board.writer = null; board.last = null; board.events = [];
     eng.restartTiming();
     if (was) setBoardUi();
   }
@@ -191,6 +192,7 @@
       if (step >= UINT32 / 2) {                                             // the clock went backwards: the board restarted
         L = board.link = newLink(); board.last = null; eng.restartTiming(); step = 0;
         board.sent = {}; board.zones = null;                                // it forgot the lights, the motor, the depth picture
+        board.events = [];                                                  // and an event for before is stale
       }
       var first = L.raw == null, devGap = step / 1000, hostGap = first ? 0 : at - L.host;
       L.raw = v[13]; L.dev += devGap; L.host = at;
@@ -238,10 +240,37 @@
     return out.slice(0, max);
   }
 
+  function fxLine(value) { return JSON.stringify({ action: 'fx', value: value }) + '\n'; }
   function sendLine(value) {
     if (!board.connected || !board.writer) return;
     board.busy = true; board.busyAt = performance.now() / 1000;
-    board.writer.write(enc.encode(JSON.stringify({ action: 'fx', value: value }) + '\n')).catch(function () { disconnect(); });
+    board.writer.write(enc.encode(fxLine(value))).catch(function () { disconnect(); });
+  }
+  // The firmware reads a line of at most this many characters (main.cpp, atechPollAction) and cuts the rest.
+  var LINE_MAX = 4096;
+  // The firmware takes the page as gone after this long without a line (project.yaml, `hosted`).
+  var HOST_QUIET = 1.5;
+
+  // What the board's small screen is sent: the picture (g), its text fallback (d) and the one-shot events
+  // (e), all in the firmware's own words. The page's copy of the screen draws from the same strings.
+  // A picture or an event that cannot be written (a value that is not a number, or more than the board
+  // holds) must not stop the frame: the screen falls back to the text (g0 and d), the event is left out,
+  // and a notice says so (once, until it is fixed).
+  var screenTrouble = '', SCREEN_TEXT = 'The board screen shows text instead of the picture';
+  function screenTokens(O) {
+    var BS = window.LabBoardScreen, L = O.lcd, d = null, g = 'g0', e = [], trouble = '';
+    if (L) d = 'd' + hexOf(L.color) + ('0' + Math.round(clamp(L.level, 0, 1) * 99)).slice(-2) +
+               '|' + plain(L.title, 20) + '|' + plain(L.big, 10) + '|' + plain(L.note, 20);
+    try { g = BS.encode(O.pic, plain); } catch (err) { trouble = err.message || String(err); }
+    O.events.forEach(function (ev) {
+      try { e.push(BS.encodeEvent(ev)); } catch (err) { trouble = trouble || err.message || String(err); }
+    });
+    if (trouble !== screenTrouble) {
+      if (trouble) notice(SCREEN_TEXT + ' (' + trouble + ').');
+      else if ($('notice').textContent.indexOf(SCREEN_TEXT) === 0) notice('');
+      screenTrouble = trouble;
+    }
+    return { g: g, d: d, e: e };
   }
 
   // The speaker module's default volume (1.0 clips the amplifier), and the laptop's gains for a sustained tone and a beep.
@@ -249,8 +278,13 @@
 
   // One action per frame at most, carrying only what changed, and only once the
   // board has acknowledged the previous one: a flood overflows its buffer.
-  function writeFrame(O, now) {
+  function writeFrame(O, now, scr) {
     if (!board.connected) return;
+    // Events wait in order for the next line that goes out; the busy gate never drops them. The queue
+    // holds at most one line's worth: anything older than that is dropped first.
+    scr.e.forEach(function (e) { board.events.push(e); });
+    var queued = board.events.reduce(function (a, e) { return a + e.length + 1; }, 0);
+    while (board.events.length && queued > LINE_MAX) queued -= board.events.shift().length + 1;
     if (board.busy && now - board.busyAt < 0.3) return;
     var s = board.sent, tok = [], i;
 
@@ -288,12 +322,20 @@
       var b = O.btn[i] ? hexOf(O.btn[i]) : '000000';
       if (b !== (s.btn || [])[i]) { tok.push('b' + (i + 1) + b); s.btn = s.btn || []; s.btn[i] = b; }
     }
-    // The small screen: redrawing it takes the board a moment, so at most four times a second.
-    if (O.lcd && now - (s.lcdAt || 0) > 0.25) {
-      var L = O.lcd, d = 'd' + hexOf(L.color) + ('0' + Math.round(clamp(L.level, 0, 1) * 99)).slice(-2) +
-              '|' + plain(L.title, 20) + '|' + plain(L.big, 10) + '|' + plain(L.note, 20);
-      if (d !== s.lcd) { tok.push(d); s.lcd = d; s.lcdAt = now; }
+    // The picture, only when it changes (its values are rounded to what a pixel can show, so a change
+    // too small to see is no change). g0 puts the text screen back: the text is then sent again.
+    if (scr.g !== s.g) {
+      tok.push(scr.g); s.g = scr.g;
+      if (scr.g === 'g0') { s.lcd = null; s.lcdAt = 0; }
     }
+    // The text screen, still sent under a picture for firmware that has no pictures: redrawing it takes
+    // the board a moment, so at most four times a second.
+    if (scr.d && now - (s.lcdAt || 0) > 0.25 && scr.d !== s.lcd) { tok.push(scr.d); s.lcd = scr.d; s.lcdAt = now; }
+    while (board.events.length && fxLine(tok.concat(board.events[0]).join(';')).length < LINE_MAX) tok.push(board.events.shift());
+    // The board drops a held picture once no line has come for HOST_QUIET s (it takes that as the page
+    // gone). A still scene sends nothing, so the picture is sent again a third of that after the last
+    // line: two lines lost in a row still do not look like silence.
+    if (!tok.length && s.g && s.g !== 'g0' && now - board.busyAt > HOST_QUIET / 3) tok.push(s.g);
     if (tok.length) sendLine(tok.join(';'));
   }
 
@@ -398,7 +440,17 @@
     return r.value.toFixed(r.digits) + (r.err != null ? ' ± ' + r.err.toFixed(r.digits) : '');
   }
 
-  function render(O, raw, now) {
+  // The page's copy of the board's small screen, 160 x 80 (shown 2x, pixelated), drawn by the board's
+  // drawer from the same strings the board is sent, with the inputs the board would use itself: its
+  // accelerometer and clock from the board, or from the simulator with no board.
+  var mock = null, lcdCtx = null;
+  function drawScreen(scr, raw, now) {
+    if (!mock) { mock = new window.LabBoardScreen.Mock(); lcdCtx = $('lcd').getContext('2d'); }
+    mock.update(scr.g, scr.d, scr.e, raw, (raw.dev != null ? raw.dev : now) * 1000);
+    mock.blit(lcdCtx);
+  }
+
+  function render(O, raw, now, scr) {
     var i, I = O.inputs;
     for (i = 0; i < 9; i++) {
       var c = O.px[i], lum = Math.max(c[0], c[1], c[2]);
@@ -413,13 +465,7 @@
       var cv = $('scene');
       window.LabScenes.draw(cv.getContext('2d'), cv.width, cv.height, O, now);
     }
-    if (O.lcd) {                                        // the board's small screen
-      $('lcdFill').style.height = Math.round(O.lcd.level * 100) + '%';
-      $('lcdFill').style.background = screenColor(O.lcd.color);
-      $('lcd1').textContent = plain(O.lcd.title, 20);
-      $('lcd2').textContent = plain(O.lcd.big, 10);
-      $('lcd3').textContent = plain(O.lcd.note, 20);
-    }
+    drawScreen(scr, raw, now);                          // the board's small screen
 
     var spinning = Math.abs(O.spin) > 0.02, mv = spinning ? Math.abs(O.spin) : O.vib;
     $('motorBar').style.width = Math.round(mv * 100) + '%';
@@ -899,10 +945,10 @@
     var now = performance.now() / 1000;
     micRead();
     watchBoard(now);
-    var raw = rawInputs(now), O = eng.tick(raw, now);
-    render(O, raw, now);
+    var raw = rawInputs(now), O = eng.tick(raw, now), scr = screenTokens(O);
+    render(O, raw, now, scr);
     audioFrame(O);
-    writeFrame(O, now);
+    writeFrame(O, now, scr);
   }
 
   // ---------------------------------------------------------------- wire

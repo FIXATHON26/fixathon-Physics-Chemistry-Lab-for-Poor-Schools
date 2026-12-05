@@ -88,7 +88,9 @@
     this.ring = null;
     this.btn = [null, null, null];   // lights of button 1, 2 and 3 (3 = the knob's ring)
     this.scene = null;               // {kind, ...}: what web/scenes.js draws; the first effect to ask wins
-    this.lcd = null;                 // {title, big, note, color, level}: the board's small screen
+    this.lcd = null;                 // {title, big, note, color, level}: the board's small screen as text
+    this.pic = null;                 // {kind, fields, lines}: a picture for the board's small screen (web/boardscreen.js)
+    this.events = [];                // [{name, fields}]: one-shot events the board's picture animates
     this.msg = null;
     this.errors = [];
   }
@@ -143,6 +145,16 @@
     this.lcd = { title: title || '', big: big == null ? '' : String(big), note: note || '', color: color || [0, 0, 0],
                  level: clamp(level == null ? 0 : level, 0, 1) };
   };
+
+  // A picture on the board's small screen instead of the text: kind is a letter (V = vessel), fields the
+  // state its drawer reads (numbers, booleans, [r, g, b] colours, a-z words; every engine constant the
+  // picture needs travels here), lines up to two {kind: 'm'|'c'|'s'|'u', text}. The first effect wins.
+  Out.prototype.picture = function (kind, fields, lines) {
+    if (this.pic) return;
+    this.pic = { kind: kind, fields: fields || {}, lines: lines || [] };
+  };
+  // A one-shot event for the board's picture (drops from a knob click...). Kept in order.
+  Out.prototype.event = function (name, fields) { this.events.push({ name: name, fields: fields || {} }); };
 
   // -------------------------------------------------------------- helpers
   // The motion sensor's published scale (Atech SDK docs for the ICM-40608 module: accelerometer saturates at
@@ -200,20 +212,20 @@
   function tempFrom(F, src, base, step) {
     return src === 'knob' ? base + F.I.knob * step : base;
   }
-  // n random pixels light up and fade.
-  function flashPixels(F, n, c) {
+  // n random pixels light up and fade. `cells`: where (default all 9).
+  function flashPixels(F, n, c, cells) {
     var st = F.st, i;
     if (!st.sp) { st.sp = []; for (i = 0; i < 9; i++) st.sp.push(0); }
-    for (i = 0; i < n; i++) st.sp[Math.floor(Math.random() * 9)] = 1;
+    for (i = 0; i < n; i++) st.sp[cells ? cells[Math.floor(Math.random() * cells.length)] : Math.floor(Math.random() * 9)] = 1;
     for (i = 0; i < 9; i++) {
       if (st.sp[i] > 0.01) F.O.add(i, c, st.sp[i]);
       st.sp[i] *= Math.exp(-F.dt * 7);
     }
   }
-  // Random bright pixels that fade: returns how many were born this frame.
-  function sparkle(F, rate, c) {
+  // Random bright pixels that fade: returns how many were born this frame. `cells`: where (default all 9).
+  function sparkle(F, rate, c, cells) {
     var n = poisson(rate * F.dt);
-    flashPixels(F, n, c);
+    flashPixels(F, n, c, cells);
     return n;
   }
   function flicker(F, period) {
@@ -305,8 +317,24 @@
   // The board is a small beaker. A button fills it with that button's reagent; shaking
   // dissolves crystals; tilting pours it into the big beaker drawn on the page, where
   // the plan's reactions happen. Shaking hard with nothing in hand washes the big beaker out.
-  var POUR_FROM = 30, POUR_FULL = 80;                 // degrees of tilt: first drop, full stream
-  var POUR_SECS = 2.5;                                // a full small beaker at full stream
+  // The small beaker is a real one: a 100 mL low-form (Griffin) beaker, 50 mm across and 70 mm high
+  // (ISO 3819 / DIN 12331, outer sizes; the glass's thickness is not taken off). Full means its 100 mL,
+  // so the liquid stands HAND.full of the way up.
+  var HAND = { w: 50, h: 70, ml: 100 };
+  HAND.full = HAND.ml * 1000 / (Math.PI * HAND.w * HAND.w / 4 * HAND.h);
+  // The most a straight-walled vessel w wide and h high keeps when tipped by `deg` degrees, as a share of
+  // its height filled upright. Seen from the side (as the board draws it) the liquid's area is conserved.
+  // While the surface meets both walls it passes through the middle at the upright height, so it reaches
+  // the lip when tan(deg) = 2 h (1 - l) / w; once it meets the base the liquid is a triangle of legs h and
+  // h / tan(deg), area h^2 / (2 tan(deg)) = l h w, so tan(deg) = h / (2 l w). The two meet at l = 1/2,
+  // tan(deg) = h / w. Tipped past level everything is over the lip.
+  function keptFill(w, h, deg) {
+    if (deg >= 90) return 0;
+    var t = Math.tan(deg * Math.PI / 180);
+    if (!(t > 0)) return 1;
+    return t * w <= h ? 1 - t * w / (2 * h) : h / (2 * w * t);
+  }
+  var POUR_SECS = 2.5;                                // a full small beaker with all of it over the lip (model value)
   var IS_IN = 0.25;                                   // share of a small beaker that counts as "added"
   impl.reagents = function (F) {
     var lab = F.lab, st = F.st, O = F.O, I = F.I, p = F.p;
@@ -343,13 +371,15 @@
       if (hand.mixed >= 1) { F.say(hand.name + ' dissolved: tilt to pour', 3); O.beep(880, 80); }
     }
 
-    // 3. tilting pours
-    var rate = 0;
+    // 3. tilting pours what stands over the lip (in full small beakers: `kept` is what stays in at this tilt).
+    // The stream is the share of what the beaker holds that is over the lip, at full stream when all of it is.
+    var rate = 0, kept = keptFill(HAND.w, HAND.h, I.tilt) / HAND.full;
     if (hand && hand.level > 0 && ready) {
       // the tilt is only meaningful while the board is not being shaken
-      rate = shaking > 0.05 ? 0 : clamp((I.tilt - POUR_FROM) / (POUR_FULL - POUR_FROM), 0, 1);
+      var above = Math.max(0, hand.level - kept);
+      rate = shaking > 0.05 ? 0 : above / hand.level;
       if (rate > 0) {
-        var out = Math.min(hand.level, rate * F.dt / POUR_SECS);
+        var out = Math.min(above, rate * F.dt / POUR_SECS);
         hand.level -= out;
         lab.poured[hand.button] = (lab.poured[hand.button] || 0) + out;
         if (lab.poured[hand.button] >= IS_IN && lab.added.indexOf(hand.button) < 0) {
@@ -359,7 +389,7 @@
         O.hiss(0.12 + 0.2 * rate);
         if (hand.level <= 0.001) { hand.level = 0; O.beep(520, 60); }
       }
-    } else if (hand && hand.level > 0 && !ready && shaking < 0.05 && I.tilt > POUR_FROM) {
+    } else if (hand && hand.level > 0 && !ready && shaking < 0.05 && hand.level > kept) {
       F.say('Crystals do not pour: shake to dissolve first', 1.5);
     }
     if (hand && hand.level <= 0) { st.idle += F.dt; if (st.idle > 1.5) { lab.hand = hand = null; st.idle = 0; } } else st.idle = 0;
@@ -397,12 +427,17 @@
     st.col = mix(st.col, target, 1 - Math.exp(-F.dt * 3 / Math.max(0.05, p.mix_time_s)));
     var fxType = st.fx ? st.fx.type : 'none', fxAge = st.fx ? F.t - st.fx.t0 : 0;
 
-    // 6. feedback on the board: the lights are the small beaker while it holds something,
-    // and the big beaker's reaction otherwise
-    if (hand && hand.level > 0) {
+    // 6. feedback on the board: while the small beaker holds something, the bottom two rows of lights
+    // are its level and the top row is the big beaker; otherwise all nine are the big beaker's reaction
+    // (an explosion takes all nine at once either way).
+    var boom = fxType === 'explode' && fxAge < 4.2;
+    if (hand && hand.level > 0 && !boom) {
       var hc = hand.form === 'powder' ? mix([120, 150, 170], hand.color, 0.15 + 0.85 * hand.mixed) : hand.color;
-      O.bar(hand.level, hc, 0.9);
+      var nb = clamp(hand.level, 0, 1) * 6;
+      for (var b = 0; b < 6; b++) { var part = clamp(nb - b, 0, 1); if (part > 0) O.add(BAR[b], hc, part * 0.9); }
+      for (b = 0; b < 3; b++) O.add(b, st.col);
       if (hand.form === 'powder' && hand.mixed < 1) sparkle(F, 2 + 10 * shaking, WHITE);
+      else if (fxType === 'fizz') sparkle(F, fxAge < 6 ? 14 : 3, WHITE, [0, 1, 2]);
       if (shaking > 0.1) O.buzz(0.15 + 0.25 * shaking);
       if (rate > 0) O.buzz(0.12);
       O.screen(hand.name, rate > 0 ? 'POUR' : !ready ? 'SHAKE' : Math.round(hand.level * 100) + '%',
@@ -427,6 +462,21 @@
       hint: !hand ? 'Press a button to pick a reagent up' : !ready ? 'Shake the board to dissolve the crystals'
           : hand.level > 0 ? 'Tilt the board to pour into the big beaker' : ''
     });
+    // The board's screen: the beaker in the hand (tipped by the board's own tilt, its liquid level by the
+    // area rule above) over the big beaker, in the page's colours. The board draws the stream only while
+    // sg is set and its own tilt puts the surface over the lip; the amounts poured are the engine's.
+    var powder = hand && hand.form === 'powder';
+    O.picture('V', {
+      m: 'r', ha: HAND.w / HAND.h,
+      hl: hand ? clamp(hand.level, 0, 1) * HAND.full : 0,
+      hc: !hand ? null : powder ? mix([190, 215, 235], hand.color, 0.15 + 0.85 * hand.mixed) : hand.color,
+      hm: hand ? hand.form : null,
+      hn: hand && hand.form === 'lumps' ? Math.ceil(6 * hand.level) : null,
+      hg: powder ? 1 - hand.mixed : null,
+      gc: powder ? mix(hand.color, [0, 0, 0], 0.35) : null,
+      sg: !!(hand && ready && hand.level > 0 && shaking <= 0.05),
+      bc: st.col, bl: clamp(0.15 + total * 0.25, 0, 0.95), fx: fxType
+    }, [hand ? { kind: 'u', text: hand.name } : { kind: 'u', text: 'press a button to pick' }]);
   };
 
   impl.ph_indicator = function (F) {
@@ -452,6 +502,16 @@
   // flashes its colour until a swirl (a shake) mixes it in; near the endpoint that colour stays.
   var DROP_ML = 0.05;                                 // one drop from a burette
   var BURETTE_ML = 50;
+  // Your tilt turns the tap: a set mapping, not physics. No flow up to TAP_FROM degrees, fully open
+  // TAP_SPAN degrees further, the flow going as the square so a slight tilt gives single drops.
+  var TAP_FROM = 20, TAP_SPAN = 60;
+  // Drops or a stream, from the drop's own size: a drop of DROP_ML is a sphere DROP_MM across. One drop
+  // leaves the tip, the next follows 1/rate later; both start from rest, so the gap between them is then
+  // g / (2 rate^2). Once that gap is no bigger than a drop they run together: a stream, from
+  // STREAM_RATE drops a second. (The board's screen draws fewer one by one only while it shows each drop
+  // in at least two frames: web/boardscreen.js lab_blur.)
+  var DROP_MM = Math.cbrt(6 * DROP_ML * 1000 / Math.PI);
+  var STREAM_RATE = Math.sqrt(G * 1000 / (2 * DROP_MM));
   function titrationPh(p, v) {
     var nA = p.analyte_molar * p.analyte_ml, nT = p.titrant_molar * v, total = p.analyte_ml + v;
     var excess = (nA - nT) / total, ph;               // mol/L of analyte left (negative: titrant in excess)
@@ -491,15 +551,19 @@
     st.swirl = Math.max(clamp((I.adev - 0.15) / 0.6, 0, 1), (st.swirl || 0) * Math.exp(-F.dt * 5));
     var flow = 0, before = st.max * p.ml_per_click + st.tilted;
     if (p.tilt_ml_per_s > 0 && st.swirl < 0.05) {
-      var k = clamp((I.tilt - 20) / 60, 0, 1);
+      var k = clamp((I.tilt - TAP_FROM) / TAP_SPAN, 0, 1);
       flow = p.tilt_ml_per_s * k * k;                 // square: a slight tilt gives single drops
       flow = Math.min(flow, Math.max(0, BURETTE_ML - before) / F.dt);
       st.tilted += flow * F.dt;
     }
     // a burette cannot take titrant back, and holds 50 mL
+    var clicked = st.max;
     st.max = clamp(I.knob - st.zero, st.max, Math.max(st.max, Math.floor((BURETTE_ML - st.tilted) / p.ml_per_click)));
+    clicked = (st.max - clicked) * p.ml_per_click;
+    // a knob click lets its measured amount out at once: a burst of drops, as fast as drops stay apart
+    if (clicked > 0) O.event('drop', { n: Math.round(clicked / DROP_ML), r: STREAM_RATE });
     var v = st.max * p.ml_per_click + st.tilted, added = v - before;
-    if (v >= BURETTE_ML - 1e-9 && I.tilt > 20) F.say('The burette is empty: press the knob to refill', 2);
+    if (v >= BURETTE_ML - 1e-9 && I.tilt > TAP_FROM) F.say('The burette is empty: press the knob to refill', 2);
     if (added > 0) {
       st.lastAdd = F.t;
       if (st.judged) { st.judged = false; st.verdict = null; }   // more titrant: judge the new volume
@@ -511,9 +575,13 @@
     // the patch fades on its own in a few seconds, at once with a swirl
     st.local *= Math.exp(-F.dt * (0.35 + 4 * st.swirl));
     var ph = titrationPh(p, v), veq = p.analyte_molar * p.analyte_ml / p.titrant_molar;
-    var bulk = indicatorColor(p.indicator, ph), spot = indicatorColor(p.indicator, p.analyte === 'acid' ? 12.5 : 1.5);
-    var c = mix(bulk, spot, st.local * 0.9);
-    O.fill(c, 1);
+    // Where the titrant lands, the indicator shows the titrant's own pH: a strong base of c mol/L has
+    // pH 14 + log10(c), a strong acid -log10(c).
+    var spotPh = clamp(p.analyte === 'acid' ? 14 + Math.log10(p.titrant_molar) : -Math.log10(p.titrant_molar), 0, 14);
+    var bulk = indicatorColor(p.indicator, ph), spot = indicatorColor(p.indicator, spotPh);
+    var c = mix(bulk, spot, st.local * 0.9), cloud = mix(bulk, spot, st.local);
+    // the lights: the flask all round, the spot where the drops land in the middle
+    for (var i = 0; i < 9; i++) O.add(i, i === 4 ? cloud : bulk, 1);
     if (added > 0) O.add(1, WHITE, 0.6);              // the drop falling in at the top
     var end = titrationEnd(p, veq);
     if (!st.done && end.reached(bulk, ph, v)) {
@@ -533,7 +601,7 @@
     }
     st.v = v; st.ph = ph; st.veq = veq; st.flow = flow;
     st.phDrop = v >= DROP_ML ? titrationPh(p, v - DROP_ML) : null;          // the pH one drop earlier
-    st.tap = flow > 0.6 ? 'stream' : flow > 0 ? 'drop by drop' : 'closed';
+    st.tap = flow / DROP_ML >= STREAM_RATE ? 'stream' : flow > 0 ? 'drop by drop' : 'closed';
     var nA = p.analyte_molar * p.analyte_ml, nT = p.titrant_molar * v;      // mmol
     st.ions = { left: Math.max(0, nA - nT) / nA, excess: Math.max(0, nT - nA) / nA, water: Math.min(nA, nT) / nA };
     O.read('Titrant added', v, 'mL', 2, 'simulated');
@@ -544,6 +612,14 @@
     O.plot('pH', ph);
     O.screen('Burette', v.toFixed(2) + 'mL', st.local > 0.3 && !st.done ? 'swirl to mix (shake)' : 'pH ' + ph.toFixed(1),
              c, clamp(1 - v / 50, 0, 1));
+    // The board's screen: the burette (its column in the titrant's colour: strong acids and bases are
+    // colourless), its tap turned by the board's own tilt through the same mapping, drops or a stream into
+    // the flask, and the coloured spot where they land.
+    O.picture('V', {
+      m: 't', tc: hex(CLEAR), bc: bulk, cc: spot, cs: st.local,
+      fl: (p.analyte_ml + v) / (p.analyte_ml + BURETTE_ML), bu: 1 - v / BURETTE_ML,
+      ta: TAP_FROM, tb: TAP_SPAN, dr: flow / DROP_ML, sw: st.tap === 'stream', en: st.done
+    }, [{ kind: 's', text: v.toFixed(2) + ' mL  pH ' + ph.toFixed(1) }, { kind: 'u', text: 'your tilt turns the tap' }]);
   };
 
   impl.thermo_reaction = function (F) {
@@ -657,26 +733,42 @@
     if (p.temp_source !== 'fixed') O.read('Temperature', T, '°C', 0, 'simulated');
   };
 
+  // Boyle's law. The hand is the piston of a cylinder whose length is the distance to it, so the volume is
+  // V = d / far_mm of the volume at far_mm, and the smallest is near_mm / far_mm: both the experiment's
+  // own numbers. At one temperature P V stays the same, so P = 1 / V atm with 1 atm at far_mm.
+  // The board's screen draws the gas as GAS_DOTS dots, all at one speed (the average: the temperature does
+  // not change), bouncing off the walls and off the piston (web/boardscreen.js lab_draw_gas). A dot moving
+  // at angle a crosses the cylinder and back in 2 L / (v |cos a|), so the piston is hit
+  // v / (2 L) * sum |cos a| times a second: in a cylinder V times as long, 1 / V times as often. The clicks
+  // come at that rate, from the same dots and the same geometry the screen draws.
+  var GAS_DOTS = 12;                                   // a display choice: enough to see, few enough to follow one
+  var GAS_CROSS = 1;                                   // dot speed in cylinder lengths (at far_mm) a second: the real
+                                                       // average speed of air, about 460 m/s, slowed for the eye
+  function gasAngle(i, n) { return Math.trunc(360 * (2 * i + 1) / (2 * n)); }   // whole degrees, as the drawer has them
+  function gasHitRate(v) {
+    for (var i = 0, s = 0; i < GAS_DOTS; i++) s += Math.abs(Math.cos(gasAngle(i, GAS_DOTS) * Math.PI / 180));
+    return GAS_CROSS * s / (2 * v);
+  }
   impl.gas_pressure = function (F) {
-    var p = F.p, st = F.st, O = F.O, c = hex(p.color), i;
-    var v = p.volume_source === 'knob' ? clamp(1 - F.I.knob * 0.05, 0.2, 1)
-      : clamp(0.2 + 0.8 * norm(F, 'distance', p.near_mm, p.far_mm), 0.2, 1);
+    var p = F.p, O = F.O, c = hex(p.color);
+    var vmin = Math.min(1, p.near_mm / p.far_mm), knob = p.volume_source === 'knob';
+    var v = knob ? clamp(1 - F.I.knob * 0.05, vmin, 1) : clamp(sourceValue(F, 'distance') / p.far_mm, vmin, 1);
     var P = 1 / v;                                     // atm, with 1 atm at full volume
-    var hits = poisson(6 * P * F.dt);
-    if (hits) O.clicks++;
-    var rows = v > 0.7 ? 3 : v > 0.4 ? 2 : 1;          // the piston pushes the gas into fewer rows
-    if (!st.g || F.t - st.gT > 0.1) {
-      st.gT = F.t; st.g = [];
-      for (i = 0; i < 4; i++) st.g.push((3 - rows) * 3 + Math.floor(Math.random() * rows * 3));
-    }
-    for (i = 0; i < st.g.length; i++) O.add(st.g[i], c, 0.9);
-    for (i = 0; i < (3 - rows) * 3; i++) O.add(i, [90, 90, 90], 0.25);
+    O.clicks += poisson(gasHitRate(v) * F.dt);
+    // The lights: a bar from 1 atm (empty) to the highest pressure the piston can make, 1 / vmin (full).
+    var k = clamp((P - 1) / ((1 / vmin - 1) || 1), 0, 1);
+    O.bar(k, c);
     if (p.sound) O.sing(120 * P, 0.25);
-    O.buzz((P - 1) / 4 * 0.5);
+    O.buzz(0.5 * k);
     O.read('Volume', v * 100, '%', 0, 'simulated');
     O.read('Pressure', P, 'atm', 2, 'simulated');
     O.read('P × V', P * v, '', 2, 'simulated');
     O.plot('Pressure atm', P);
+    // The board's screen: the cylinder, its piston where the board's own distance puts it (the same rule,
+    // near_mm and far_mm sent), or at the engine's volume when the knob is the piston.
+    O.picture('P', { m: 'gas', n: GAS_DOTS, u: GAS_CROSS, nr: p.near_mm, fr: p.far_mm, v: knob ? v : null, c: c },
+              [{ kind: 's', text: 'P ' + P.toFixed(2) + ' atm  V ' + Math.round(v * 100) + '%' },
+               { kind: 's', text: 'dots at the average speed' }]);
   };
 
   impl.half_life = function (F) {
@@ -696,22 +788,31 @@
   };
 
   var FORCE_LABEL = { magnet_repel: 'Magnetic repulsion', magnet_attract: 'Magnetic attraction', gravity: 'Gravity', electric: 'Electric force', generic: 'Force' };
+  // Two magnets in the pole model (the board's screen draws it, web/boardscreen.js lab_draw_pair): each bar
+  // magnet is a pole at each end, magnet_mm apart. The force between the two facing poles goes as
+  // 1 / d^2 (law inverse_square), as a fraction of its value at near_mm, never above 1. It has no end:
+  // far_mm is only where a linear law reaches nothing (and the far end of the screen's picture).
+  var POLE_N = [255, 0, 0];                            // the north pole's light: the firmware's own magnet red
   impl.force_field = function (F) {
-    var p = F.p, I = F.I, O = F.O, f = 0;
+    var p = F.p, I = F.I, O = F.O, f = 0, magnet = p.kind === 'magnet_repel' || p.kind === 'magnet_attract';
     if (I.dist != null) {
-      var d = clamp(I.dist, p.near_mm, p.far_mm);
-      if (p.law === 'linear') f = 1 - (d - p.near_mm) / ((p.far_mm - p.near_mm) || 1);
+      var d = Math.max(I.dist, p.near_mm);
+      if (p.law === 'linear') f = Math.max(0, 1 - (d - p.near_mm) / ((p.far_mm - p.near_mm) || 1));
       else if (p.law === 'inverse') f = p.near_mm / d;
       else f = Math.pow(p.near_mm / d, 2);
-      if (I.dist >= p.far_mm) f = 0;
     }
     if (!F.g.on) f = 0;
-    O.fill(hex(p.color), 0.06 + 0.94 * f);
+    // The lights: this board is a magnet, its facing pole north, so the grid glows in the north pole's red.
+    O.fill(magnet ? POLE_N : hex(p.color), 0.06 + 0.94 * f);
     if (p.vibrate) O.buzz(f);
     if (p.sound && f > 0.02) O.sing(150 + 650 * f, 0.15 + 0.35 * f);
     O.read('Distance', I.dist == null ? 'out of range' : I.dist / 10, I.dist == null ? '' : 'cm', 1, 'measured');
     O.read(FORCE_LABEL[p.kind] || 'Force', f * 100, '%', 0, 'simulated');
     O.plot('Force %', f * 100);
+    // The board's screen: the gap from its own distance sensor, the other magnet and the force from the model.
+    if (magnet) O.picture('F', { m: 'pair', lk: p.kind === 'magnet_repel', ml: p.magnet_mm, fr: p.far_mm, f: f },
+                          [{ kind: 's', text: 'pole model  force ' + Math.round(f * 100) + '%' },
+                           { kind: 'u', text: '100% = force at ' + Math.round(p.near_mm / 10 * 10) / 10 + ' cm' }]);
   };
 
   impl.reaction_force = function (F) {
@@ -1423,6 +1524,18 @@
              p.motion !== 'distance' ? 'spin or shake the magnet'
              : cur === 0 ? 'move the magnet' : flipping ? 'coil resists the turn' : face === st.pole ? 'coil pushes back' : 'coil pulls back',
              col, k);
+    // The board's screen, for a magnet moved to and from the coil (the generator's and the shaker's flux are
+    // not drawn): the magnet turned as the engine turns it, its field lines spaced at equal flux so the
+    // number through the coil follows fluxPerTurn at the board's own distance (coil radius sent), and the
+    // needle at the engine's current, with its sign, on the same square-root scale as the lights.
+    if (p.motion === 'distance') {
+      var ci = Math.round(cur);
+      O.picture('F', { m: 'coil', an: Math.round((st.pole > 0 ? 1 - st.flip : st.flip) * 180), ca: COIL_CM * 10,
+                       nd: (cur > 0 ? 1 : cur < 0 ? -1 : 0) * k, fc: face },
+                [{ kind: 's', text: 'current ' + (ci > 0 ? '+' : '') + ci + ' mA' }, { kind: 'u', text: 'turns ' + turns }]);
+    }
+    // The button that turns the magnet round shows the pole toward the coil.
+    if (p.flip_button) O.btn[p.flip_button - 1] = st.pole > 0 ? [255, 40, 40] : [40, 90, 255];
   };
 
   impl.lens = function (F) {
@@ -1956,5 +2069,5 @@
     return eng;
   }
 
-  root.LabEngine = { create: create, IMU: IMU, median: median, periodStat: periodStat, impl: impl, hex: hex, indicatorColor: indicatorColor, depthColor: depthColor, depthSplit: depthSplit, titrationPh: titrationPh, tCritical: tCritical, ELEMENTS: ELEMENTS };
+  root.LabEngine = { create: create, IMU: IMU, HAND: HAND, keptFill: keptFill, DROP_ML: DROP_ML, STREAM_RATE: STREAM_RATE, median: median, periodStat: periodStat, impl: impl, hex: hex, indicatorColor: indicatorColor, depthColor: depthColor, depthSplit: depthSplit, titrationPh: titrationPh, tCritical: tCritical, ELEMENTS: ELEMENTS };
 })(typeof window !== 'undefined' ? window : globalThis);

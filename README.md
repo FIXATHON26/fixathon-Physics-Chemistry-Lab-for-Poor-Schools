@@ -114,7 +114,7 @@ experiment that moves with the student's hands, big readouts and a live chart.
   notebook beside the prediction, with the difference, and the class discusses why
   they differ. (The predict / record / compare loop and the per-readout tags are ideas
   from [TOGETHER Science](https://github.com/FIXATHON26/TOGETHER-Science).)
-- **The board's own clock.** Each telemetry line ends with the board's `millis()`. A
+- **The board's own clock.** Each telemetry line carries the board's `millis()`. A
   period or a fall time is timed with it, not with when the line reached the laptop. The
   lines the board buffered before the port opened arrive all at once; the page drops
   them (lines arriving faster than the board sent them), tells a restart (clock goes
@@ -178,8 +178,9 @@ ESP32-S3's two hardware I2C controllers (source: TOGETHER Science,
 The board is a small beaker in your hand; the page draws the bench and a big beaker.
 Press a button to fill the small beaker with that reagent (its light grid shows the
 liquid, the screen shows its name). Crystals such as potassium permanganate have to
-be dissolved first: shake the board. Then tilt the board past about 30° to pour into
-the big beaker, where the reaction happens. Shake hard with an empty hand to wash the
+be dissolved first: shake the board. Then tip the board until the liquid reaches the lip
+(about 37° for a full 100 mL beaker, further as it empties) to pour into the big beaker,
+where the reaction happens. Shake hard with an empty hand to wash the
 big beaker out. A match, a glowing splint, a thermometer or a limewater test is used at
 once, with a press.
 
@@ -212,6 +213,12 @@ each other and walk together: the nearer the other board, the harder each buzzes
 the brighter it glows, by an inverse-square law. This works with no laptop at all, on
 two power banks. With one board on the laptop, the page draws both magnets with the
 force arrows and the chart. With only one board, point it at a wall or a hand.
+
+On the page (effect `force_field`) the force follows its law at every distance the sensor
+reads: it no longer drops to nothing at `far_mm`, for magnets, gravity and electric force
+alike, since an inverse-square or inverse law has no end (a linear law still reaches nothing
+at `far_mm`). A magnet's lights are the north pole's red whatever `color` says; `color` still
+sets the lights of the gravity, electric and generic kinds.
 
 ## What it costs, and what else exists
 
@@ -278,7 +285,9 @@ python tests/test_lab.py
 They run the page's JavaScript in an embedded interpreter: every effect with every
 option, the gates, the chemistry, the two-board magnet, picking up, shaking and pouring reagents, every drawing, every built-in
 experiment through the page script with a stand-in DOM, and the exact bytes the page
-writes to the serial port against the firmware's grammar.
+writes to the serial port against the firmware's grammar. The board's drawer for its small
+screen is compiled with g++ and must draw exactly what the page's copy draws (the test is
+skipped, and says "g++ not found", where there is no g++).
 
 ## What has and has not been tried
 
@@ -305,6 +314,23 @@ credentials at hand:
 - **The speaker volume.** The page now sends `v` with a sustained tone so a quiet tone (resonance far from its peak) is
   quieter than a loud one, on the laptop's own ratio and never above the speaker module's 0.4 default (1.0 clips the
   amplifier). Whether that is audible and not too faint in a classroom has not been heard on a board.
+- **Which way the small screen's beaker tips.** The page's copy of the screen
+  (`web/boardscreen.js`, `LAB_LONG_AXIS` and `LAB_LONG_SIGN`) takes the motion sensor's
+  y axis, positive, as the screen's long side. The firmware makes no `setMountRotation`
+  call, so this is a guess until a board is tipped to the left and the drawn surface
+  tips to the left too.
+- **The board drawing the pictures itself.** The firmware draws them with its own copy of
+  the drawer (`lab_draw` in firmware/project.yaml), which compiles and which a test checks
+  against the page's copy operation for operation; it has not run on a board. How long one
+  drawing takes there is measured by the board and sent as the last telemetry field
+  (microseconds); if it takes longer than a telemetry tick, the board draws less often.
+  The two magnets' field lines are traced step by step in whole numbers and are likely the
+  slowest picture to draw; that time has not been seen.
+- **Which side the other magnet, the coil and the piston come from.** The small screen draws
+  them to the right of the board's own magnet or cylinder, as if the distance sensor faced the
+  screen's right edge. Which edge it really faces has not been checked.
+- **The bar magnet's length in the pole model.** 75 mm, a common school pair, is from memory
+  of suppliers' lists, not checked against a catalogue (`magnet_mm`, catalog.py).
 - **The distance sensor's real update rate.** 30 Hz at 4 × 4 is the SDK's documented
   figure, not measured here (tools/board_rate.py is the way to measure it); TOGETHER Science measured the stock firmware at 2 Hz on a
   10-port board.
