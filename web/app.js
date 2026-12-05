@@ -228,7 +228,7 @@
   var PLAIN = { '₀': '0', '₁': '1', '₂': '2', '₃': '3', '₄': '4', '₅': '5', '₆': '6', '₇': '7', '₈': '8', '₉': '9',
                 '²': '2', '³': '3', '°': ' deg', '→': '->', '×': 'x', '÷': '/', '−': '-', '–': '-', '—': '-', '…': '...',
                 'μ': 'u', 'θ': 'angle', 'λ': 'wavelength', 'ω': 'w', 'ρ': 'rho', 'π': 'pi', 'Ω': 'ohm', 'Δ': 'd', '½': '1/2',
-                '↑': '', '⁺': '+', '⁻': '-', '’': "'" };
+                '↑': '', '⁺': '+', '⁻': '-', '’': "'", '±': '+-' };
   function plain(text, max) {
     var out = '';
     String(text == null ? '' : text).split('').forEach(function (ch) {
@@ -244,6 +244,9 @@
     board.writer.write(enc.encode(JSON.stringify({ action: 'fx', value: value }) + '\n')).catch(function () { disconnect(); });
   }
 
+  // The speaker module's default volume (1.0 clips the amplifier), and the laptop's gains for a sustained tone and a beep.
+  var BOARD_VOLUME = 0.4, LAPTOP_TONE_GAIN = 0.5, LAPTOP_BEEP_GAIN = 0.3;
+
   // One action per frame at most, carrying only what changed, and only once the
   // board has acknowledged the previous one: a flood overflows its buffer.
   function writeFrame(O, now) {
@@ -257,6 +260,11 @@
 
     var px = O.px.map(hexOf).join('');
     if (px !== s.px) { tok.push('p' + px); s.px = px; }
+
+    // The speaker's volume follows the sustained tone's loudness the way the laptop's does (a tone plays at LAPTOP_TONE_GAIN
+    // times its volume, a beep at LAPTOP_BEEP_GAIN, the board's beeps at BOARD_VOLUME), and never above that safe default.
+    var vol = O.tone && !O.beeps.length ? Math.min(BOARD_VOLUME, BOARD_VOLUME * O.tone.vol * LAPTOP_TONE_GAIN / LAPTOP_BEEP_GAIN) : BOARD_VOLUME;
+    if (vol.toFixed(2) !== (s.vol || BOARD_VOLUME.toFixed(2))) { s.vol = vol.toFixed(2); tok.push('v' + s.vol); }
 
     var m = 0;
     if (Math.abs(O.spin) > 0.02) m = Math.round(O.spin * 255);
@@ -324,13 +332,13 @@
     if (!audio.ctx) return;
     var t = audio.ctx.currentTime, on = $('soundOn').checked, i;
     function set(v, tone) {
-      v.g.gain.setTargetAtTime(on && tone ? tone.vol * 0.5 : 0, t, 0.02);
+      v.g.gain.setTargetAtTime(on && tone ? tone.vol * LAPTOP_TONE_GAIN : 0, t, 0.02);
       if (tone) v.o.frequency.setTargetAtTime(clamp(tone.f, 30, 8000), t, 0.015);
     }
     set(audio.v1, O.tone); set(audio.v2, O.tone2);
     audio.ng.gain.setTargetAtTime(on ? O.noise * 0.9 : 0, t, 0.03);
     if (!on) return;
-    for (i = 0; i < O.beeps.length; i++) blip(O.beeps[i].f, O.beeps[i].ms, 0.3);
+    for (i = 0; i < O.beeps.length; i++) blip(O.beeps[i].f, O.beeps[i].ms, LAPTOP_BEEP_GAIN);
     for (i = 0; i < Math.min(O.clicks, 3); i++) blip(1700 + Math.random() * 500, 14, 0.25, 'square');
   }
 

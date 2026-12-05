@@ -159,7 +159,8 @@ EFFECTS = [
        t_low=N(0, -50, 100, "temperature of the cold end"),
        t_high=N(60, -50, 200, "temperature of the hot end")),
     fx("state_of_matter", "chemistry", "States of matter",
-       "Particles on the grid: fixed lattice (solid), slow flow (liquid), fast random jumps (gas). "
+       "The grid is a thermometer over what the knob can reach: the bottom light is always on, more lights as it warms, and each "
+       "light looks like the state at its temperature: steady (solid), flowing (liquid), flickering (gas). "
        "The knob is the burner.",
        "simulated",
        start_c=N(-20, -273, 1000, "temperature at knob 0"),
@@ -215,7 +216,7 @@ EFFECTS = [
        k_n_per_m=N(20, 1, 500, "spring constant, N/m"),
        max_mm=N(200, 20, 1000, "largest compression or stretch shown")),
     fx("geiger", "physics", "Geiger counter / radiation",
-       "Random clicks whose rate follows the inverse-square law with distance from the 'source'. Holding "
+       "Random clicks (each lights one random pixel) whose rate follows the inverse-square law with distance from the 'source'. Holding "
        "button 1 / 2 / 3 (3 = knob press) puts paper / aluminium / lead in the way.",
        "distance is real, the radiation is simulated",
        strength=N(20, 1, 200, "counts per second at 10 cm"),
@@ -231,7 +232,8 @@ EFFECTS = [
        "real measurement (by light, shown as sound)",
        max_mm=N(1500, 100, 4000, "longest range")),
     fx("motion_graph", "physics", "Motion graphs (distance, speed)",
-       "Plots distance and speed against time: walk in front of the sensor, or let a cart roll.",
+       "Plots distance and speed against time: walk in front of the sensor, or let a cart roll. The bar of lights is the "
+       "distance out of the sensor's 4 m, blue coming nearer, red going away.",
        "real measurement",
        show=E(["both", "distance", "velocity"], "both", "what to plot")),
     zones(fx("depth_image", "physics", "Seeing with 64 pixels (depth picture)",
@@ -246,19 +248,21 @@ EFFECTS = [
        friction=N(0.3, 0, 2, "rolling friction"),
        color=C("#ffffff", "ball colour")),
     fx("inclinometer", "physics", "Slope angle / friction coefficient",
-       "Shows the slope angle, g sin θ and tan θ. Press the record button when an object starts to slide: μ = tan θ.",
+       "Shows the slope angle, g sin θ and tan θ. Press the record button when an object starts to slide: μ = tan θ. "
+       "The bar of lights is the angle out of 90°, and after a record the angle out of the recorded one.",
        "real measurement",
        record_button=N(1, 1, 3, "button that records μ")),
     fx("free_fall", "physics", "Free fall / weightlessness",
        "Detects weightlessness when the board is dropped or tossed (onto something soft), times it and "
-       "computes h = ½ g t².",
+       "computes h = ½ g t². The bar of lights is the last drop's height out of 4 m.",
        "real measurement",
        min_ms=N(80, 30, 500, "shortest fall that counts")),
     fx("impact", "physics", "Collision / impact",
-       "A knock or a collision flashes the grid in proportion to the peak acceleration and reports F = m a.",
+       "A knock or a collision lights a bar on the grid in proportion to the peak acceleration (out of the sensor's 2 g; "
+       "red if it ran out of range) and holds it, and reports F = m a.",
        "real measurement",
        mass_kg=N(0.2, 0.01, 50, "mass used for F = m a"),
-       color=C("#ffffff", "flash colour")),
+       color=C("#ffffff", "bar colour")),
     fx("pendulum", "physics", "Pendulum",
        "Hang the board on a string: times the swings, shows the period T, and g = 4π²L/T² if the length is given.",
        "real measurement",
@@ -268,7 +272,7 @@ EFFECTS = [
        "real measurement",
        radius_cm=N(10, 1, 200, "distance from the axis")),
     fx("seismograph", "physics", "Seismograph / vibration",
-       "Plots vibration of the table; beeps over the threshold.",
+       "Plots vibration of the table; beeps over the threshold. The bar of lights is logarithmic, from 0.001 g to 2 g.",
        "real measurement",
        threshold_g=N(0.15, 0.02, 2, "alarm level in g")),
     fx("energy", "physics", "Mechanical energy (potential, kinetic)",
@@ -281,12 +285,12 @@ EFFECTS = [
        "real measurement (uncalibrated)",
        threshold=N(70, 5, 100, "warning level, %")),
     fx("tone_generator", "physics", "Pitch and frequency",
-       "Knob changes the frequency of a tone; shows f, period and wavelength (v = f λ).",
+       "Knob changes the frequency of a tone; shows f, period and wavelength (v = f λ). The knob's ring shows the note's colour.",
        "real sound",
        base_hz=N(220, 50, 2000, "frequency at knob 0"),
        step=E(["semitone", "10hz", "octave"], "semitone", "change per knob click")),
     fx("resonance", "physics", "Resonance",
-       "Knob sets a driving frequency; amplitude (vibration, brightness) peaks at the natural frequency.",
+       "Knob sets a driving frequency; amplitude (vibration, the bar of lights, the loudness) peaks at the natural frequency.",
        "simulated",
        natural_hz=N(440, 50, 2000, "natural frequency"),
        start_hz=N(300, 20, 2000, "driving frequency at knob 0"),
@@ -316,7 +320,7 @@ EFFECTS = [
        r_per_click=N(5, 0, 100, "rheostat ohm per knob click"),
        load=E(["bulb", "motor", "both"], "bulb", "what the circuit drives")),
     fx("reaction_time", "physics", "Reaction time",
-       "Button 1 arms it; after a random wait the grid turns green; press again. Shows the time and how far "
+       "Button 1 arms it; after a random wait the grid turns green; press again. The button light is red while you wait and green at go. Shows the time and how far "
        "a ruler would have fallen.",
        "real measurement"),
     fx("lightning", "physics", "Lightning and thunder (speed of sound)",
@@ -327,7 +331,7 @@ EFFECTS = [
     fx("lever", "physics", "Lever balance (moments)",
        "A beam on a pivot. Button 1 hangs one more weight on the left at a fixed arm, button 2 one more on the "
        "right, the knob slides the right-hand weights along the beam, button 3 (knob press) clears the beam. "
-       "The grid tips to the side with the larger moment and turns green with a beep when F1 L1 = F2 L2.",
+       "The grid tips to the side with the larger moment and turns green with a beep when F1 L1 = F2 L2; the knob's ring is green then and amber otherwise.",
        "simulated",
        left_arm_cm=N(20, 5, 50, "arm of the left weights"),
        right_arm_cm=N(10, 5, 50, "arm of the right weights at knob 0"),
@@ -336,7 +340,7 @@ EFFECTS = [
     fx("buoyancy", "physics", "Buoyancy (Archimedes' principle)",
        "Point the sensor down at the desk: lowering the board lowers a block into a tank of liquid. The "
        "spring-balance reading falls as more of the block goes under and stays the same once it is fully under "
-       "(F = ρ g V). If the liquid can carry the block, it floats. Blue pixels = how much of the block is under.",
+       "(F = ρ g V). If the liquid can carry the block, it floats. Blue pixels = how much of the block is under; the knob's ring is green while it floats.",
        "the depth is real, the liquid is simulated",
        depth_source=E(["distance", "knob"], "distance", "distance = lower the board; knob = 1 cm deeper per click"),
        surface_mm=N(300, 50, 2000, "sensor reading at which the block touches the surface"),
@@ -368,7 +372,7 @@ EFFECTS = [
        "v = screen - u, and the board beeps and buzzes when it is sharp. There are two sharp places (one enlarged, "
        "one reduced) if the screen is farther than 4f, one (u = v = 2f, the same size) at 4f, none if it is nearer; "
        "the beep sounds once for each visit to a sharp place. Without a screen the grid draws the "
-       "image: more pixels = larger, warm = real and inverted, blue = virtual and upright; it beeps at u = 2f.",
+       "image: more pixels = larger, warm = real and inverted, blue = virtual and upright; it beeps at u = 2f. The knob's ring is green while the image is sharp.",
        "the object distance is real, the image is computed",
        u_source=E(["distance", "knob"], "distance", "knob = 1 cm per click from start_cm"),
        focal_cm=N(10, 2, 100, "focal length"),
@@ -385,7 +389,7 @@ EFFECTS = [
        direction=E(["into", "out_of"], "into", "air into the medium, or the medium out into air")),
     fx("projectile", "physics", "Projectile motion",
        "Tilting the board aims a launcher, the knob sets the launch speed, a button fires. A ball of light "
-       "crosses the grid for the real time of flight and lands with a click. Shows the angle, the speed, the "
+       "crosses the grid for the real time of flight and lands with a click (the knob's ring brightens with the speed). Shows the angle, the speed, the "
        "range, the greatest height and the time of flight.",
        "the angle is real, the flight is computed",
        angle_source=E(["tilt", "fixed"], "tilt", "tilt = aim by tilting the board"),
@@ -396,7 +400,7 @@ EFFECTS = [
        g=N(9.8, 1, 30, "gravity, m/s² (1.6 = the Moon)")),
     fx("newton2", "physics", "Newton's second law (F = m a)",
        "A cart on a track. The knob sets the pulling force, button 1 adds a mass to the cart, button 2 takes "
-       "one off, button 3 (knob press) lets the cart go: its light crosses the grid with a = F / m and the page "
+       "one off, button 3 (knob press) lets the cart go: its light crosses the grid with a = F / m (the knob's ring brightens with the force) and the page "
        "shows F, m, a and the time to cover the track.",
        "simulated",
        start_force_n=N(1, 0.1, 20, "force at knob 0"),
@@ -412,14 +416,15 @@ EFFECTS = [
     fx("electromagnet", "physics", "Electromagnet",
        "The knob sets the current, button 1 winds 10 more turns on the coil, button 2 takes 10 off, button 3 "
        "(knob press) puts the iron core in or out. Strength follows turns × current, and is many times larger "
-       "with the core: one pixel per paper clip picked up, and the board buzzes with the pull.",
+       "with the core: one pixel per paper clip picked up, and the board buzzes with the pull. Button 2 is lit while there are turns to take off.",
        "simulated",
        start_turns=N(20, 0, 200, "turns at the start"),
        amps_per_click=N(0.2, 0.05, 2, "current per knob click (never below 0)"),
        core_factor=N(5, 1, 50, "how many times stronger with the iron core")),
     fx("specific_heat", "physics", "Heating two substances (specific heat capacity)",
-       "Two beakers on identical heaters, heating while the gate is on (use toggle). Left column of the grid = "
-       "substance A, right column = substance B, blue (cold) to red (hot). The chart shows both temperatures: "
+       "Two beakers on identical heaters, heating while the gate is on (use toggle); the button that switches them lights "
+       "while they are on. Left column of the grid = substance A, right column = substance B, each a bar on one shared "
+       "temperature scale (the starting temperature up to the hotter of the two limits), blue (cold) to red (hot). The chart shows both temperatures: "
        "the one with the smaller specific heat capacity warms faster; water stops at 100 °C and boils.",
        "simulated",
        substance_a=E(["water", "oil", "sand", "alcohol", "iron", "copper"], "water", "left beaker"),
