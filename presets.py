@@ -348,8 +348,10 @@ PRESETS = [
          "Wash the beaker out and pour in iodine without starch: what colour is it?"],
         "Iodine fits inside the coiled starch molecule (amylose), and together they absorb almost all visible "
         "light: a blue-black colour. This is the test for starch. Vitamin C (ascorbic acid) is a reducing agent: "
-        "it turns iodine into colourless iodide ions, C₆H₈O₆ + I₂ → C₆H₆O₆ + 2HI, so the blue-black goes. "
-        "The same reaction is used to measure the vitamin C in fruit juice.",
+        "it turns iodine into colourless iodide ions, C₆H₈O₆ + I₂ → C₆H₆O₆ + 2HI, so the blue-black goes, "
+        "as long as there is enough vitamin C. The board always gives enough; in a real beaker, once the "
+        "vitamin C is used up, the next drops of iodine turn the starch blue-black again. Counting those drops "
+        "is how the vitamin C in fruit juice is measured.",
         ["Which foods contain starch? How would you test a slice of potato?",
          "Why does vitamin C take the blue-black colour away?",
          "If you pour in more iodine than the vitamin C can use up, what will you see?"],
@@ -361,7 +363,7 @@ PRESETS = [
                    ([1, 2], "#1b1e4b", "none", "Starch turns iodine blue-black"),
                    ([1, 3], "#e9ece8", "none", "Starch and vitamin C: no colour"),
                    ([2, 3], "#eef2f0", "none", "Vitamin C turns the iodine colourless"),
-                   ([1, 2, 3], "#e9ece8", "none", "Vitamin C has used up the iodine: the blue-black is gone")],
+                   ([1, 2, 3], "#e9ece8", "none", "Enough vitamin C uses up the iodine: the blue-black is gone")],
     ),
     _plan(
         "cabbage", ["red cabbage", "cabbage", "anthocyanin", "natural indicator",
@@ -418,7 +420,8 @@ PRESETS = [
         [("reagents", "always", {"base_color": "#dfefff"}, "tip in, pour, read the thermometer")],
         ["Tip in the baking soda.", "Pour in the vinegar: it fizzes.",
          "Press the knob: is the mixture colder or warmer than the room?",
-         "Start again with baking soda in plain water and press the knob: a little colder too. Which is colder?"],
+         "Start again with baking soda in plain water and press the knob: read the note. The board shows no "
+         "numbers, so compare for real: two cups, one with each, felt with your palm. Which is colder?"],
         "NaHCO₃ + CH₃COOH → CH₃COONa + H₂O + CO₂↑. This reaction takes in more energy than it gives out, so it "
         "takes heat from the water around it: it is endothermic, and the temperature falls by a few degrees. "
         "Baking soda dissolving in plain water takes in a little heat too, but less. Burning, and neutralising "

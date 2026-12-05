@@ -92,7 +92,8 @@ combination as well as its parts. Visual effects: {", ".join(catalog.FX)}. \
 For a flame test, use the `flame` effect and give each reagent a `flame_color`; leave out \
 the `reagents` effect and `reactions`. Otherwise leave `flame_color` empty. `form` is `liquid` \
 (tilt to pour), `powder` (crystals: shake to dissolve, then tilt to pour), `lumps` (solid pieces: \
-tilt to tip them in) or `flame` (a match or a burner: pressing the button applies it at once). \
+tilt to tip them in) or `flame` (not poured but applied with a press, such as a lit match, a glowing splint or a thermometer: \
+pressing the button applies it at once). \
 There are three buttons, so at most three reagents; shaking hard with nothing in hand washes \
 the big beaker out.
 
