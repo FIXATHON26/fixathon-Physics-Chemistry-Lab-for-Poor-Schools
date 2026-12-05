@@ -2032,6 +2032,94 @@ def test_a_board_without_a_clock_is_told_to_flash_again():
     assert "firmware" in c.eval("els.notice.textContent") and c.eval("els.oDist.textContent") != "222 mm"
 
 
+# ---- tools/board_rate.py: measuring the board's real rate from a recording
+
+def _rate_tool():
+    sys.path.insert(0, str(LAB / "tools"))
+    import board_rate
+    return board_rate
+
+
+def _s_line(ms, dist=100, seq=None):
+    v = [dist, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, ms % 2 ** 32]
+    pk = {"type": "event", "payload": {"event_type": "sensor", "key": "s", "value": v}}
+    return {"host_t": 0.0, "seq": seq, "packet": pk}
+
+
+def _write_recording(rows):
+    d = Path(tempfile.mkdtemp())
+    path = d / "rec.ndjson"
+    path.write_text("".join(json.dumps(r) + "\n" for r in rows))
+    return path
+
+
+def _check_s(rows):
+    br = _rate_tool()
+    reports, _ = br.check(_write_recording(rows))
+    return {r["stream"]: r for r in reports}["s"]
+
+
+def _steady(n=300, step=33, start=1000, varying=True):
+    return [_s_line(start + i * step, dist=100 + (i if varying else 0), seq=i) for i in range(n)]
+
+
+def test_rate_tool_measures_a_known_rate_with_an_interval_around_it():
+    r = _check_s(_steady(step=50))                      # 20 Hz exactly
+    lo, hi = r["rate_ci95_hz"]
+    assert abs(r["rate_hz"] - 20) < 1e-9 and lo <= 20 <= hi
+    assert r["gaps"] == 0 and r["lines_lost"] == 0 and r["duplicates"] == 0
+    assert r["interval_median_ms"] == 50 and r["jitter_ms"] == 0
+
+
+def test_rate_tool_finds_a_gap_and_counts_the_lines_lost():
+    rows = _steady(step=33, n=200)
+    rows = rows[:100] + [_s_line(r["packet"]["payload"]["value"][13] + 4 * 33) for r in rows[100:]]  # 4 lost
+    r = _check_s(rows)
+    assert r["gaps"] == 1 and r["lines_lost"] == 4, r
+
+
+def test_rate_tool_survives_the_32_bit_clock_wrapping():
+    rows = [_s_line(2 ** 32 - 500 + i * 33, seq=i) for i in range(40)]   # wraps mid-run
+    r = _check_s(rows)
+    assert r["clock_resets"] == 0 and r["gaps"] == 0 and abs(r["rate_hz"] - 1000 / 33) < 1e-6, r
+
+
+def test_rate_tool_counts_duplicated_lines_and_a_board_restart():
+    rows = _steady(n=100)
+    rows = rows[:50] + [rows[49]] * 3 + rows[50:]       # the same line three more times
+    r = _check_s(rows)
+    assert r["duplicates"] == 3 and r["gaps"] == 0 and r["lines_lost"] == 0, r
+    restart = _steady(n=50) + _steady(n=50, start=10)   # clock goes back to ~0
+    assert _check_s(restart)["clock_resets"] == 1
+
+
+def test_rate_tool_tells_the_sensors_update_rate_from_the_telemetry_rate():
+    rows = [_s_line(1000 + i * 33, dist=100 + i // 3, seq=i) for i in range(300)]   # new value every 3rd line
+    r = _check_s(rows)
+    assert abs(r["value_changed_share"] - 1 / 3) < 0.01
+    assert abs(r["value_changes_per_s"] - (1000 / 33) / 3) < 0.5
+
+
+def test_rate_tool_on_the_recorded_fixture_is_honest_about_host_timing():
+    br = _rate_tool()
+    reports, bad = br.check(LAB / "tests" / "fixtures" / "2026-12-04-distance-min-static.ndjson")
+    (r,) = reports
+    assert bad == 0 and r["lines"] == 189 and "host arrival" in r["clock"]
+    assert r["seq_missing"] == 0 and r["duplicates"] == 0
+    assert 9 < r["rate_hz"] < 10                        # 188 intervals over 19.5 s of arrival time
+    assert r["gaps"] is None and "bursts" in r["note"]  # arrival is batched: no per-line verdict
+
+
+def test_rate_tool_record_wraps_packets_and_skips_noise():
+    import io
+    br = _rate_tool()
+    lines = [json.dumps(_s_line(1000)["packet"]), "boot banner", "", json.dumps(_s_line(1033)["packet"])]
+    out = io.StringIO()
+    kept, skipped = br.record(lines, out, seconds=10)
+    assert (kept, skipped) == (2, 1)
+    assert [json.loads(x)["seq"] for x in out.getvalue().splitlines()] == [1, 2]
+
+
 if __name__ == "__main__":
     failed = 0
     for name, fn in sorted(globals().items()):

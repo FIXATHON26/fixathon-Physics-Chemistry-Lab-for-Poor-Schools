@@ -154,6 +154,13 @@ key `z`, with the 64 distances in mm (0 = no reading); `z0` (also sent when the 
 goes back to 4 × 4 at 30 Hz. The page's `fx` tokens are listed in
 [firmware/project.yaml](firmware/project.yaml).
 
+**Measure the board's real rate.** The 30 Hz is the SDK's figure until it is measured with
+[tools/board_rate.py](tools/board_rate.py): `python tools/board_rate.py record --port
+/dev/ttyACM0 --seconds 20 -o run.ndjson` (or `atech monitor --json | python tools/board_rate.py
+record --seconds 20 -o run.ndjson`), then `python tools/board_rate.py check run.ndjson`. It
+times the `s` lines by the board's own clock and prints the rate with a 95% interval, jitter,
+gaps, lines lost, duplicates, and how often the distance value really changes.
+
 Left in the box: the microphone and the temperature sensor (no ports left), the third
 button, three motors, two light grids. Loudness and blowing out the flame use the
 laptop's microphone. With an expansion board the microphone and temperature sensor
@@ -282,7 +289,7 @@ credentials at hand:
   the serial link; how strong the buzz is. The motor needs an off-centre weight on
   its shaft (a blob of hot glue, a bent paperclip): add one.
 - **The distance sensor's real update rate.** 30 Hz at 4 × 4 is the SDK's documented
-  figure, not measured here; TOGETHER Science measured the stock firmware at 2 Hz on a
+  figure, not measured here (tools/board_rate.py is the way to measure it); TOGETHER Science measured the stock firmware at 2 Hz on a
   10-port board.
 - **The connect backlog on Web Serial.** The burst of buffered lines was seen in a
   recording made over an HTTP recorder (TOGETHER Science), not yet over Web Serial; the
@@ -308,5 +315,6 @@ credentials at hand:
 | [web/engine.js](web/engine.js) | The effects: inputs in, one output frame out |
 | [web/scenes.js](web/scenes.js), `web/scenes-*.js` | The drawing of each experiment on the page |
 | [tools/preview.py](tools/preview.py) | Renders any experiment's drawing to a PNG, without a browser |
+| [tools/board_rate.py](tools/board_rate.py) | Records the board's telemetry and measures its real rate, gaps and update rate |
 | [web/app.js](web/app.js) | Experiment list, board connection, simulator, drawing, the Make panel |
 | [firmware/project.yaml](firmware/project.yaml) | The board firmware, for the [Atech SDK](https://pypi.org/project/atech/) |
