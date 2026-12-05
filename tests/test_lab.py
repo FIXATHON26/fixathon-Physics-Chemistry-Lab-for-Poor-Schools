@@ -2197,6 +2197,13 @@ def test_projectile_ring_is_the_speed_over_the_knob_s_whole_range():
     assert lo is not None and abs(lo[0] - 255 * 5 / 25) < 1.5 and abs(hi[0] - 255 * 15 / 25) < 1.5   # v / (5 + 20 clicks)
 
 
+def test_newton2_ring_is_the_force_over_the_knob_s_whole_range():
+    kw = dict(start_force_n=1, force_per_click=0.5)
+    lo = run(bare("newton2", **kw), 1, STILL % (300, 0, 0))["frames"][-1]["ring"]
+    hi = run(bare("newton2", **kw), 1, STILL % (300, 10, 0))["frames"][-1]["ring"]
+    assert lo is not None and abs(lo[1] - 255 * 1 / 11) < 1.5 and abs(hi[1] - 255 * 6 / 11) < 1.5   # F / (1 + 20 clicks x 0.5), green ring
+
+
 def test_collision_holds_the_last_peak_as_a_bar_and_does_not_buzz():
     hit = "function (t) { return {az: (t > 0.5 && t < 0.6) ? 1.8 : 1, presses: [0, 0, 0]}; }"
     r = run(one("impact", mass_kg=0.2), 5, hit)
